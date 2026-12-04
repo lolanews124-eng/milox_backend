@@ -574,10 +574,18 @@ export const testEmailSettingsSchema = z
   })
   .strict();
 
+const audienceCountriesSchema = z
+  .array(z.string().trim().min(1).max(80))
+  .max(50)
+  .default([]);
+
 export const emailCampaignAudienceSchema = z
   .object({
     inactiveDays: z.coerce.number().int().min(1).max(365).default(14),
     requireEmailVerified: z.boolean().default(true),
+    countries: audienceCountriesSchema,
+    excludeEmailedWithinDays: z.coerce.number().int().min(0).max(365).default(0),
+    batchSize: z.coerce.number().int().min(1).max(5_000).default(5_000),
   })
   .strict();
 
@@ -589,6 +597,9 @@ export const createEmailCampaignSchema = z
     textBody: z.string().trim().min(20).max(20_000),
     audienceInactiveDays: z.coerce.number().int().min(1).max(365).default(14),
     requireEmailVerified: z.boolean().default(true),
+    audienceCountries: audienceCountriesSchema,
+    batchSize: z.coerce.number().int().min(1).max(5_000).default(5_000),
+    excludeEmailedWithinDays: z.coerce.number().int().min(0).max(365).default(0),
   })
   .strict();
 
@@ -599,6 +610,15 @@ export const emailCampaignIdParamSchema = z.object({
 export const emailCampaignListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const emailCampaignRecipientsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  status: z
+    .enum(["PENDING", "SENT", "FAILED", "SKIPPED"])
+    .optional(),
+  q: z.string().trim().max(120).optional(),
 });
 
 export const adminPaymentFunnelQuerySchema = z.object({

@@ -1702,8 +1702,15 @@ export class AdminService {
   previewEmailCampaignAudience(input: {
     inactiveDays: number;
     requireEmailVerified: boolean;
+    countries?: string[];
+    excludeEmailedWithinDays?: number;
+    batchSize?: number;
   }) {
     return this.requireEmailCampaigns().previewAudience(input);
+  }
+
+  listEmailCampaignAudienceCountries() {
+    return this.requireEmailCampaigns().listAudienceCountries();
   }
 
   listEmailCampaigns(options: { page: number; pageSize: number }) {
@@ -1712,6 +1719,18 @@ export class AdminService {
 
   getEmailCampaign(campaignId: string) {
     return this.requireEmailCampaigns().getCampaign(campaignId);
+  }
+
+  listEmailCampaignRecipients(
+    campaignId: string,
+    options: {
+      page: number;
+      pageSize: number;
+      status?: "PENDING" | "SENT" | "FAILED" | "SKIPPED";
+      q?: string;
+    },
+  ) {
+    return this.requireEmailCampaigns().listRecipients(campaignId, options);
   }
 
   createEmailCampaign(
@@ -1723,6 +1742,9 @@ export class AdminService {
       textBody: string;
       audienceInactiveDays: number;
       requireEmailVerified: boolean;
+      audienceCountries?: string[];
+      batchSize?: number;
+      excludeEmailedWithinDays?: number;
     },
   ) {
     return this.requireEmailCampaigns().createDraft(actorId, input);
@@ -1730,6 +1752,10 @@ export class AdminService {
 
   launchEmailCampaign(actorId: string, campaignId: string) {
     return this.requireEmailCampaigns().launchCampaign(actorId, campaignId);
+  }
+
+  continueEmailCampaign(actorId: string, campaignId: string) {
+    return this.requireEmailCampaigns().continueCampaign(actorId, campaignId);
   }
 
   cancelEmailCampaign(actorId: string, campaignId: string) {

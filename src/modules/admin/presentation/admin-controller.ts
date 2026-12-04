@@ -71,6 +71,7 @@ import {
   createEmailCampaignSchema,
   emailCampaignIdParamSchema,
   emailCampaignListQuerySchema,
+  emailCampaignRecipientsQuerySchema,
   adminPaymentFunnelQuerySchema,
   adminIncomeQuerySchema,
   createCmsPageSchema,
@@ -1000,6 +1001,14 @@ export class AdminController {
     response.status(200).json(success(request, data));
   };
 
+  listEmailCampaignAudienceCountries = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const data = await this.admin.listEmailCampaignAudienceCountries();
+    response.status(200).json(success(request, data));
+  };
+
   listEmailCampaigns = async (
     request: Request,
     response: Response,
@@ -1015,6 +1024,21 @@ export class AdminController {
   ): Promise<void> => {
     const { campaignId } = emailCampaignIdParamSchema.parse(request.params);
     const data = await this.admin.getEmailCampaign(campaignId);
+    response.status(200).json(success(request, data));
+  };
+
+  listEmailCampaignRecipients = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const { campaignId } = emailCampaignIdParamSchema.parse(request.params);
+    const query = emailCampaignRecipientsQuerySchema.parse(request.query);
+    const data = await this.admin.listEmailCampaignRecipients(campaignId, {
+      page: query.page,
+      pageSize: query.pageSize,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.q ? { q: query.q } : {}),
+    });
     response.status(200).json(success(request, data));
   };
 
@@ -1036,6 +1060,18 @@ export class AdminController {
   ): Promise<void> => {
     const { campaignId } = emailCampaignIdParamSchema.parse(request.params);
     const data = await this.admin.launchEmailCampaign(
+      requireUser(request),
+      campaignId,
+    );
+    response.status(200).json(success(request, data));
+  };
+
+  continueEmailCampaign = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const { campaignId } = emailCampaignIdParamSchema.parse(request.params);
+    const data = await this.admin.continueEmailCampaign(
       requireUser(request),
       campaignId,
     );

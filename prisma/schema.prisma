@@ -263,6 +263,8 @@ enum EmailCampaignStatus {
   DRAFT
   QUEUED
   SENDING
+  /// Batch finished; more matching users can still be enqueued via Continue.
+  PAUSED
   COMPLETED
   CANCELLED
   FAILED
@@ -1487,6 +1489,14 @@ model EmailCampaign {
   /// Users with lastSeenAt older than this many days (or never seen after signup age).
   audienceInactiveDays   Int                 @default(14)
   requireEmailVerified   Boolean             @default(true)
+  /// Empty = all countries. Use "Unknown" for blank/unknown country profiles.
+  audienceCountries      String[]            @default([])
+  /// Max users to enqueue per launch/continue call (hard-capped in service).
+  batchSize              Int                 @default(5000)
+  /// Skip users who already got a SENT marketing mail in any campaign within N days. 0 = off.
+  excludeEmailedWithinDays Int               @default(0)
+  /// Live-ish matched audience snapshot from the last enqueue (includes already queued).
+  matchedCount           Int                 @default(0)
   status                 EmailCampaignStatus @default(DRAFT)
   createdByAdminId       String?             @db.Uuid
   queuedAt               DateTime?

@@ -630,6 +630,12 @@ export function createAdminRouter(
     asyncHandler(controller.previewEmailCampaignAudience),
   );
   router.get(
+    "/email-campaigns/countries",
+    readLimit,
+    superAdminOnly,
+    asyncHandler(controller.listEmailCampaignAudienceCountries),
+  );
+  router.get(
     "/email-campaigns",
     readLimit,
     superAdminOnly,
@@ -647,11 +653,23 @@ export function createAdminRouter(
     superAdminOnly,
     asyncHandler(controller.getEmailCampaign),
   );
+  router.get(
+    "/email-campaigns/:campaignId/recipients",
+    readLimit,
+    superAdminOnly,
+    asyncHandler(controller.listEmailCampaignRecipients),
+  );
   router.post(
     "/email-campaigns/:campaignId/launch",
     mutationLimit,
     superAdminOnly,
     asyncHandler(controller.launchEmailCampaign),
+  );
+  router.post(
+    "/email-campaigns/:campaignId/continue",
+    mutationLimit,
+    superAdminOnly,
+    asyncHandler(controller.continueEmailCampaign),
   );
   router.post(
     "/email-campaigns/:campaignId/cancel",
