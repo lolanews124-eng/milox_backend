@@ -1,6 +1,6 @@
 import type { AppConfig } from "../../../../config/env.js";
 import { AppError } from "../../../../shared/errors/app-error.js";
-import type { PrismaClient } from "@prisma/client";
+import type { PointTransferRequestStatus, PrismaClient } from "@prisma/client";
 import {
   freeInterestsRemaining,
   resolveInterestSendCost,
@@ -16,6 +16,15 @@ import {
   recordDailyMission,
   type DailyMissionId,
 } from "../daily-engagement.js";
+import {
+  acceptPointRequest as acceptPeerPointRequest,
+  cancelPointRequest as cancelPeerPointRequest,
+  createPointRequest as createPeerPointRequest,
+  declinePointRequest as declinePeerPointRequest,
+  getTransferQuota as getPeerTransferQuota,
+  listPointRequests as listPeerPointRequests,
+  transferPoints as transferPeerPoints,
+} from "../point-transfer.js";
 
 export class RewardsService {
   constructor(
@@ -235,6 +244,81 @@ export class RewardsService {
       }
       throw error;
     }
+  }
+
+  transferPoints(
+    fromUserId: string,
+    input: {
+      toUserId: string;
+      amount: number;
+      note?: string | null;
+      idempotencyKey: string;
+    },
+  ) {
+    return transferPeerPoints(this.database, this.config, {
+      fromUserId,
+      toUserId: input.toUserId,
+      amount: input.amount,
+      idempotencyKey: input.idempotencyKey,
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    });
+  }
+
+  createPointRequest(
+    requesterId: string,
+    input: { toUserId: string; amount: number; note?: string | null },
+  ) {
+    return createPeerPointRequest(this.database, this.config, {
+      requesterId,
+      payerId: input.toUserId,
+      amount: input.amount,
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    });
+  }
+
+  acceptPointRequest(
+    payerId: string,
+    input: { requestId: string; idempotencyKey: string },
+  ) {
+    return acceptPeerPointRequest(this.database, this.config, {
+      payerId,
+      requestId: input.requestId,
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+
+  declinePointRequest(payerId: string, requestId: string) {
+    return declinePeerPointRequest(this.database, this.config, {
+      payerId,
+      requestId,
+    });
+  }
+
+  cancelPointRequest(requesterId: string, requestId: string) {
+    return cancelPeerPointRequest(this.database, this.config, {
+      requesterId,
+      requestId,
+    });
+  }
+
+  listPointRequests(
+    userId: string,
+    input: {
+      direction: "incoming" | "outgoing";
+      status?: PointTransferRequestStatus;
+      limit: number;
+    },
+  ) {
+    return listPeerPointRequests(this.database, this.config, {
+      userId,
+      direction: input.direction,
+      limit: input.limit,
+      ...(input.status !== undefined ? { status: input.status } : {}),
+    });
+  }
+
+  getTransferQuota(fromUserId: string, toUserId: string) {
+    return getPeerTransferQuota(this.database, { fromUserId, toUserId });
   }
 
   async listPointPacks() {

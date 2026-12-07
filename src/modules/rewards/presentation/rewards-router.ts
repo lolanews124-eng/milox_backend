@@ -34,6 +34,46 @@ export function createRewardsRouter(
     authenticate,
     asyncHandler(controller.listTransactions),
   );
+  router.post(
+    "/wallet/transfer",
+    authenticate,
+    createRateLimit(30, 10 * 60 * 1000),
+    asyncHandler(controller.transferPoints),
+  );
+  router.get(
+    "/wallet/transfer-quota",
+    authenticate,
+    asyncHandler(controller.getTransferQuota),
+  );
+  router.get(
+    "/wallet/point-requests",
+    authenticate,
+    asyncHandler(controller.listPointRequests),
+  );
+  router.post(
+    "/wallet/point-requests",
+    authenticate,
+    createRateLimit(30, 10 * 60 * 1000),
+    asyncHandler(controller.createPointRequest),
+  );
+  router.post(
+    "/wallet/point-requests/:requestId/accept",
+    authenticate,
+    createRateLimit(30, 10 * 60 * 1000),
+    asyncHandler(controller.acceptPointRequest),
+  );
+  router.post(
+    "/wallet/point-requests/:requestId/decline",
+    authenticate,
+    createRateLimit(30, 10 * 60 * 1000),
+    asyncHandler(controller.declinePointRequest),
+  );
+  router.post(
+    "/wallet/point-requests/:requestId/cancel",
+    authenticate,
+    createRateLimit(30, 10 * 60 * 1000),
+    asyncHandler(controller.cancelPointRequest),
+  );
   router.get("/point-packs", authenticate, asyncHandler(controller.listPointPacks));
 
   return router;

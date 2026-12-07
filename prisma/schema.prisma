@@ -150,6 +150,10 @@ enum NotificationType {
   SYSTEM
   REFERRAL_REWARD
   POST_MENTION
+  POINTS_RECEIVED
+  POINTS_REQUESTED
+  POINTS_REQUEST_ACCEPTED
+  POINTS_REQUEST_DECLINED
 }
 
 enum WalletTransactionType {
@@ -165,6 +169,15 @@ enum WalletTransactionType {
   DAILY_CHECK_IN
   DAILY_MISSION
   STREAK_MILESTONE
+  POINTS_TRANSFER_OUT
+  POINTS_TRANSFER_IN
+}
+
+enum PointTransferRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
 }
 
 enum CallSessionStatus {
@@ -460,6 +473,10 @@ model User {
   referralCode        ReferralCode?
   referralsMade       Referral[]          @relation("ReferralsMade")
   referralReceived    Referral?           @relation("ReferralReceived")
+  pointTransfersSent      PointTransfer[]        @relation("PointTransferFrom")
+  pointTransfersReceived  PointTransfer[]        @relation("PointTransferTo")
+  pointRequestsMade       PointTransferRequest[] @relation("PointRequestRequester")
+  pointRequestsReceived   PointTransferRequest[] @relation("PointRequestPayer")
   pushDevices         PushDevice[]
   officialConversation Conversation? @relation("OfficialConversationRecipient")
   groupsCreated       Conversation[]          @relation("GroupConversationCreator")
@@ -1835,6 +1852,47 @@ model WalletTransaction {
 
   @@index([walletUserId, createdAt(sort: Desc)])
   @@map("wallet_transactions")
+}
+
+/// Peer-to-peer Milox Points gift between mutual matches (ledger + daily limits).
+model PointTransfer {
+  id         String   @id @default(uuid()) @db.Uuid
+  fromUserId String   @db.Uuid
+  toUserId   String   @db.Uuid
+  amount     Int
+  note       String?  @db.VarChar(140)
+  requestId  String?  @unique @db.Uuid
+  createdAt  DateTime @default(now())
+
+  fromUser User                  @relation("PointTransferFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUser   User                  @relation("PointTransferTo", fields: [toUserId], references: [id], onDelete: Cascade)
+  request  PointTransferRequest? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+
+  @@index([fromUserId, toUserId, createdAt])
+  @@index([toUserId, createdAt])
+  @@map("point_transfers")
+}
+
+/// Request Milox Points from a mutual match; payer accepts/declines.
+model PointTransferRequest {
+  id          String                     @id @default(uuid()) @db.Uuid
+  requesterId String                     @db.Uuid
+  payerId     String                     @db.Uuid
+  amount      Int
+  note        String?                    @db.VarChar(140)
+  status      PointTransferRequestStatus @default(PENDING)
+  createdAt   DateTime                   @default(now())
+  updatedAt   DateTime                   @updatedAt
+  respondedAt DateTime?
+
+  requester User          @relation("PointRequestRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  payer     User          @relation("PointRequestPayer", fields: [payerId], references: [id], onDelete: Cascade)
+  transfer  PointTransfer?
+
+  @@index([payerId, status, createdAt])
+  @@index([requesterId, status, createdAt])
+  @@index([requesterId, payerId, createdAt])
+  @@map("point_transfer_requests")
 }
 
 model ReferralCode {

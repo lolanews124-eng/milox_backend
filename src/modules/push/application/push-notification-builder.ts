@@ -88,6 +88,12 @@ function notificationAction(notification: PresentedNotification): string {
     return "replied to your comment";
   }
 
+  const amount =
+    typeof payload.amount === "number" && Number.isFinite(payload.amount)
+      ? Math.trunc(payload.amount)
+      : null;
+  const pointsLabel = amount != null ? `${amount} Milox Points` : "Milox Points";
+
   const mapping: Record<string, string> = {
     NEW_LIKE:
       typeof payload.reelId === "string" && typeof payload.commentId !== "string"
@@ -103,6 +109,10 @@ function notificationAction(notification: PresentedNotification): string {
     INTEREST_ACCEPTED: "accepted your interest",
     MATCH_CREATED: "matched with you",
     NEW_MESSAGE: "sent you a message",
+    POINTS_RECEIVED: `sent you ${pointsLabel}`,
+    POINTS_REQUESTED: `requested ${pointsLabel}`,
+    POINTS_REQUEST_ACCEPTED: `sent you ${pointsLabel}`,
+    POINTS_REQUEST_DECLINED: "declined your points request",
     POST_MENTION:
       typeof payload.reelId === "string" && typeof payload.commentId === "string"
         ? "mentioned you in a comment"
