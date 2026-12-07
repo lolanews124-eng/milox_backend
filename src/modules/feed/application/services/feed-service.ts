@@ -101,6 +101,12 @@ export class FeedService {
     ageRanges?: AgeRange[];
     genders?: Gender[];
     countries?: string[];
+    relationshipGoals?: import("@prisma/client").RelationshipGoal[];
+    interestSlugs?: string[];
+    sort?: import("../ports/feed-repository.js").DiscoverSort;
+    onlineStatus?: import("../ports/feed-repository.js").DiscoverOnlineStatus;
+    profileType?: import("../ports/feed-repository.js").DiscoverProfileType;
+    verifiedOnly?: boolean;
   }): Promise<FeedPage> {
     const viewerId = requireViewer(options.viewerId);
     const cursor = options.cursor
@@ -114,6 +120,9 @@ export class FeedService {
       );
     }
 
+    const onlineUserIds =
+      options.onlineStatus === "online" ? listOnlineUserIds() : undefined;
+
     const rows = await this.repository.getDiscoverPeople({
       viewerId,
       limit: options.limit,
@@ -121,8 +130,21 @@ export class FeedService {
       ...(options.ageRanges ? { ageRanges: options.ageRanges } : {}),
       ...(options.genders ? { genders: options.genders } : {}),
       ...(options.countries ? { countries: options.countries } : {}),
+      ...(options.relationshipGoals
+        ? { relationshipGoals: options.relationshipGoals }
+        : {}),
+      ...(options.interestSlugs ? { interestSlugs: options.interestSlugs } : {}),
+      sort: options.sort ?? "relevant",
+      ...(options.onlineStatus ? { onlineStatus: options.onlineStatus } : {}),
+      ...(onlineUserIds ? { onlineUserIds } : {}),
+      ...(options.profileType ? { profileType: options.profileType } : {}),
+      ...(options.verifiedOnly ? { verifiedOnly: true } : {}),
     });
-    return this.pageFromRankedPeople(rows, options.limit);
+    return this.pageFromRankedPeople(
+      rows,
+      options.limit,
+      options.sort ?? "relevant",
+    );
   }
 
   async listOnlinePeople(viewerId: string): Promise<object[]> {
@@ -181,6 +203,7 @@ export class FeedService {
   private pageFromRankedPeople(
     rows: RankedDiscoverPerson[],
     limit: number,
+    sort: import("../ports/feed-repository.js").DiscoverSort = "relevant",
   ): FeedPage {
     const hasMore = rows.length > limit;
     const pageRows = rows.slice(0, limit);
@@ -198,6 +221,11 @@ export class FeedService {
               createdAt: last.person.createdAt.toISOString(),
               discoverBoost: last.discoverBoost,
               followerCount: last.followerCount,
+              sort,
+              displayName: last.displayName ?? last.person.displayName ?? null,
+              lastSeenAt:
+                (last.lastSeenAt ?? last.person.lastSeenAt)?.toISOString() ??
+                null,
             })
           : null,
       hasMore,

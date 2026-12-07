@@ -1,10 +1,20 @@
-import type { AgeRange, Gender } from "@prisma/client";
+import type { AgeRange, Gender, RelationshipGoal } from "@prisma/client";
 
 import type { PostAuthorViewRecord } from "../../../posts/application/post-view.js";
 import type { PostViewRecord } from "../../../posts/application/post-view.js";
 import type { FeedCursor } from "../services/feed-cursor.js";
 
 export type FeedPostRecord = PostViewRecord;
+
+export type DiscoverSort =
+  | "relevant"
+  | "recently_active"
+  | "newest"
+  | "name_asc"
+  | "name_desc";
+
+export type DiscoverOnlineStatus = "online" | "recently_active";
+export type DiscoverProfileType = "with_photo" | "premium";
 
 export interface FeedQuery {
   viewerId?: string;
@@ -17,6 +27,13 @@ export interface DiscoverPeopleQuery extends FeedQuery {
   ageRanges?: AgeRange[];
   genders?: Gender[];
   countries?: string[];
+  relationshipGoals?: RelationshipGoal[];
+  interestSlugs?: string[];
+  sort?: DiscoverSort;
+  onlineStatus?: DiscoverOnlineStatus;
+  onlineUserIds?: string[];
+  profileType?: DiscoverProfileType;
+  verifiedOnly?: boolean;
 }
 
 export interface RankedFeedPost {
@@ -30,6 +47,8 @@ export interface RankedDiscoverPerson {
   /** Sort keys for keyset pagination across every eligible profile. */
   discoverBoost: number;
   followerCount: number;
+  displayName?: string | null;
+  lastSeenAt?: Date | null;
 }
 
 export interface FeedRepository {

@@ -83,6 +83,26 @@ describe("feed HTTP contract", () => {
     );
   });
 
+  it("passes expanded discover filters and sort", async () => {
+    const repository = createRepository();
+    vi.mocked(repository.getDiscoverPeople).mockResolvedValue([]);
+    const response = await request(createTestApp(repository)).get(
+      "/api/v1/feed/discover?sort=newest&relationshipGoal=DATING,FRIENDSHIP&interest=music,travel&onlineStatus=recently_active&profileType=with_photo&verifiedOnly=true",
+    );
+
+    expect(response.status).toBe(200);
+    expect(repository.getDiscoverPeople).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sort: "newest",
+        relationshipGoals: ["DATING", "FRIENDSHIP"],
+        interestSlugs: ["music", "travel"],
+        onlineStatus: "recently_active",
+        profileType: "with_photo",
+        verifiedOnly: true,
+      }),
+    );
+  });
+
   it("rejects invalid discover filter values", async () => {
     const response = await request(createTestApp(createRepository())).get(
       "/api/v1/feed/discover?ageRange=NOT_A_RANGE",

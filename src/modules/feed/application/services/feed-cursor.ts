@@ -25,6 +25,18 @@ const cursorSchema = z.discriminatedUnion("kind", [
     createdAt: z.string().datetime(),
     discoverBoost: z.number().int(),
     followerCount: z.number().int().nonnegative(),
+    sort: z
+      .enum([
+        "relevant",
+        "recently_active",
+        "newest",
+        "name_asc",
+        "name_desc",
+      ])
+      .optional()
+      .default("relevant"),
+    displayName: z.string().nullable().optional(),
+    lastSeenAt: z.string().datetime().nullable().optional(),
   }),
 ]);
 

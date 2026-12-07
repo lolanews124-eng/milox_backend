@@ -52,6 +52,14 @@ export class FeedController {
       ...(query.ageRange ? { ageRanges: query.ageRange } : {}),
       ...(query.gender ? { genders: query.gender } : {}),
       ...(query.country ? { countries: query.country } : {}),
+      ...(query.relationshipGoal
+        ? { relationshipGoals: query.relationshipGoal }
+        : {}),
+      ...(query.interest ? { interestSlugs: query.interest } : {}),
+      sort: query.sort,
+      ...(query.onlineStatus ? { onlineStatus: query.onlineStatus } : {}),
+      ...(query.profileType ? { profileType: query.profileType } : {}),
+      ...(query.verifiedOnly ? { verifiedOnly: true } : {}),
     });
     response.status(200).json({
       success: true,
