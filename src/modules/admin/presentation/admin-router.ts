@@ -115,7 +115,7 @@ export function createAdminRouter(
   router.get(
     "/nav-badges",
     readLimit,
-    adminOnly,
+    moderationStaff,
     asyncHandler(controller.navBadges),
   );
   router.get(

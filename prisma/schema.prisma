@@ -154,6 +154,28 @@ enum NotificationType {
   POINTS_REQUESTED
   POINTS_REQUEST_ACCEPTED
   POINTS_REQUEST_DECLINED
+  SUPPORT_REPLY
+}
+
+enum SupportTicketCategory {
+  ACCOUNT
+  PAYMENTS
+  SAFETY
+  TECHNICAL
+  OTHER
+}
+
+enum SupportTicketStatus {
+  OPEN
+  WAITING_USER
+  WAITING_STAFF
+  RESOLVED
+  CLOSED
+}
+
+enum SupportMessageSenderType {
+  USER
+  STAFF
 }
 
 enum WalletTransactionType {
@@ -486,6 +508,8 @@ model User {
   botsInspiredFromThisAccount BotAccount[]     @relation("BotSourceCandidate")
   botsProvisioned     BotAccount[]             @relation("BotProvisioner")
   botCandidateBatchesCreated BotCandidateBatch[] @relation("BotBatchCreator")
+  supportTickets      SupportTicket[]
+  supportTicketMessages SupportTicketMessage[]
 
   @@index([status, createdAt])
   @@index([referredByUserId])
@@ -2165,4 +2189,75 @@ model BotActivityJob {
   @@index([status, availableAt])
   @@index([botAccountId, createdAt])
   @@map("bot_activity_jobs")
+}
+
+// -----------------------------------------------------------------------------
+// Help & Support (FAQ + tickets)
+// -----------------------------------------------------------------------------
+
+model SupportFaqCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique @db.VarChar(80)
+  title       String   @db.VarChar(120)
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  articles SupportFaqArticle[]
+
+  @@index([isPublished, sortOrder])
+  @@map("support_faq_categories")
+}
+
+model SupportFaqArticle {
+  id          String   @id @default(uuid()) @db.Uuid
+  categoryId  String   @db.Uuid
+  slug        String   @db.VarChar(80)
+  title       String   @db.VarChar(200)
+  body        String   @db.Text
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  category SupportFaqCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([categoryId, slug])
+  @@index([categoryId, isPublished, sortOrder])
+  @@map("support_faq_articles")
+}
+
+model SupportTicket {
+  id            String                @id @default(uuid()) @db.Uuid
+  userId        String                @db.Uuid
+  category      SupportTicketCategory
+  subject       String                @db.VarChar(200)
+  status        SupportTicketStatus   @default(OPEN)
+  lastMessageAt DateTime              @default(now())
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  user     User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages SupportTicketMessage[]
+
+  @@index([userId, lastMessageAt])
+  @@index([status, lastMessageAt])
+  @@index([category, status])
+  @@map("support_tickets")
+}
+
+model SupportTicketMessage {
+  id           String                    @id @default(uuid()) @db.Uuid
+  ticketId     String                    @db.Uuid
+  senderType   SupportMessageSenderType
+  senderUserId String?                   @db.Uuid
+  body         String                    @db.Text
+  createdAt    DateTime                  @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender User?         @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId, createdAt])
+  @@map("support_ticket_messages")
 }

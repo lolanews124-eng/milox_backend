@@ -501,6 +501,7 @@ export interface AdminRepository {
   navBadges(): Promise<{
     openReports: number;
     pendingVerification: number;
+    openSupportTickets: number;
   }>;
   usersStats(now: Date): Promise<AdminUsersStatsRecord>;
   userArrivals(now: Date, days: number): Promise<AdminUserArrivalsRecord>;

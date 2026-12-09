@@ -34,13 +34,17 @@ export function buildPushNotificationMessage(
       ? isOfficialMessage
         ? "Milox Official"
         : actorLabel ?? "New message"
-      : "Milox";
+      : notification.type === "SUPPORT_REPLY"
+        ? "Support"
+        : "Milox";
   const body =
     isOfficialMessage && previewText
       ? previewText
-      : actorLabel
-        ? `${actorLabel} ${action}`
-        : action;
+      : notification.type === "SUPPORT_REPLY" && previewText
+        ? previewText
+        : actorLabel
+          ? `${actorLabel} ${action}`
+          : action;
 
   const data: Record<string, string> = {
     type: notification.type,
@@ -57,6 +61,11 @@ export function buildPushNotificationMessage(
   const conversationId = payload.conversationId;
   if (typeof conversationId === "string" && conversationId.length > 0) {
     data.conversationId = conversationId;
+  }
+
+  const ticketId = payload.ticketId;
+  if (typeof ticketId === "string" && ticketId.length > 0) {
+    data.ticketId = ticketId;
   }
 
   return { title, body, data };
@@ -113,6 +122,7 @@ function notificationAction(notification: PresentedNotification): string {
     POINTS_REQUESTED: `requested ${pointsLabel}`,
     POINTS_REQUEST_ACCEPTED: `sent you ${pointsLabel}`,
     POINTS_REQUEST_DECLINED: "declined your points request",
+    SUPPORT_REPLY: "replied to your support ticket",
     POST_MENTION:
       typeof payload.reelId === "string" && typeof payload.commentId === "string"
         ? "mentioned you in a comment"

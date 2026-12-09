@@ -491,21 +491,28 @@ export class PrismaAdminRepository implements AdminRepository {
   async navBadges(): Promise<{
     openReports: number;
     pendingVerification: number;
+    openSupportTickets: number;
   }> {
     // pendingVerification used to COUNT almost every active user (isVerifiedBadge
     // false). That saturated the pool on every shell load. Use open verified-badge
     // orders as the real "needs attention" queue instead.
-    const [openReports, pendingVerification] = await Promise.all([
-      this.database.report.count({
-        where: {
-          status: { in: [ReportStatus.OPEN, ReportStatus.UNDER_REVIEW] },
-        },
-      }),
-      this.database.verifiedBadgeOrder.count({
-        where: { status: VerifiedBadgeOrderStatus.PENDING },
-      }),
-    ]);
-    return { openReports, pendingVerification };
+    const [openReports, pendingVerification, openSupportTickets] =
+      await Promise.all([
+        this.database.report.count({
+          where: {
+            status: { in: [ReportStatus.OPEN, ReportStatus.UNDER_REVIEW] },
+          },
+        }),
+        this.database.verifiedBadgeOrder.count({
+          where: { status: VerifiedBadgeOrderStatus.PENDING },
+        }),
+        this.database.supportTicket.count({
+          where: {
+            status: { in: ["OPEN", "WAITING_STAFF"] },
+          },
+        }),
+      ]);
+    return { openReports, pendingVerification, openSupportTickets };
   }
 
   async usersStats(now: Date): Promise<AdminUsersStatsRecord> {

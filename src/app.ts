@@ -41,6 +41,7 @@ import { createStoryModule } from "./modules/stories/index.js";
 import { createAdsModule } from "./modules/ads/index.js";
 import { createAppReleaseRouter } from "./modules/app-release/app-release-router.js";
 import { createPremiumModule } from "./modules/premium/index.js";
+import { createSupportModule } from "./modules/support/index.js";
 import { createUserModule } from "./modules/users/index.js";
 import { asyncHandler } from "./shared/http/async-handler.js";
 import { errorHandler, notFoundHandler } from "./shared/http/error-handler.js";
@@ -200,6 +201,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     database,
     auth.authenticate,
   );
+  const support = createSupportModule(database, auth.authenticate);
   const app = express();
 
   app.disable("x-powered-by");
@@ -344,8 +346,10 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.use("/api/v1/push-devices", push.router);
   app.use("/api/v1/blocks", moderation.blocksRouter);
   app.use("/api/v1/reports", moderation.reportsRouter);
+  app.use("/api/v1/support", support.router);
   app.use("/api/v1/app", createAppReleaseRouter(database));
   app.use("/api/v1/admin", admin.router);
+  app.use("/api/v1/admin/support", support.adminRouter);
   app.use("/api/v1/admin/bots", bots.router);
   app.use("/api/v1/blog", blog.router);
   app.use("/api/v1/email", createEmailMarketingPublicRouter(config, database));

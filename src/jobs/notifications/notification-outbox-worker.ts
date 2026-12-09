@@ -54,6 +54,13 @@ const profileWarnedPayloadSchema = z.object({
   warningId: z.uuid(),
   message: z.string().min(1).max(500),
 });
+const supportReplyPayloadSchema = z.object({
+  ticketId: z.uuid(),
+  recipientId: z.uuid(),
+  actorId: z.uuid(),
+  subject: z.string().min(1).max(200),
+  previewText: z.string().max(140).optional(),
+});
 const NOTIFICATION_EVENTS = [
   "post.liked",
   "post.shared",
@@ -81,6 +88,7 @@ const NOTIFICATION_EVENTS = [
   "points.requested",
   "points.request_accepted",
   "points.request_declined",
+  "support.reply",
 ];
 
 interface NotificationJob {
@@ -286,6 +294,23 @@ export class NotificationOutboxWorker {
             code: "PROFILE_WARNING",
             warningId: payload.warningId,
             message: payload.message,
+          },
+        },
+      ];
+    }
+    if (event.eventType === "support.reply") {
+      const payload = supportReplyPayloadSchema.parse(event.payload);
+      return [
+        {
+          recipientId: payload.recipientId,
+          actorId: payload.actorId,
+          type: NotificationType.SUPPORT_REPLY,
+          payload: {
+            ticketId: payload.ticketId,
+            subject: payload.subject,
+            ...(payload.previewText
+              ? { previewText: payload.previewText }
+              : {}),
           },
         },
       ];
