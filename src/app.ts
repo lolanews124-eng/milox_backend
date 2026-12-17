@@ -26,6 +26,10 @@ import { createFollowModule } from "./modules/follows/index.js";
 import { createInterestModule } from "./modules/interests/index.js";
 import { createMediaModule } from "./modules/media/index.js";
 import { createModerationModule } from "./modules/moderation/index.js";
+import {
+  createImageModerationClient,
+  type ImageModerationClient,
+} from "./modules/moderation/application/image-moderation.js";
 import { createNotificationModule } from "./modules/notifications/index.js";
 import { createPushModule } from "./modules/push/index.js";
 import { createPaymentsModule } from "./modules/payments/index.js";
@@ -54,6 +58,8 @@ export interface AppDependencies {
   signupOfficialChat?: SignupOfficialChatWriter;
   officialChat?: OfficialChatService;
   calls?: CallService;
+  imageModeration?: ImageModerationClient;
+  moderationWorkerWake?: () => void;
   onEmailSettingsUpdated?: () => void;
 }
 
@@ -98,6 +104,14 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   );
   const bots = createBotsModule(config, database, auth.authenticate);
   const blog = createBlogModule(database);
+  const media = createMediaModule(
+    config,
+    database,
+    auth.authenticate,
+    auth.requireVerified,
+  );
+  const imageModeration =
+    dependencies.imageModeration ?? createImageModerationClient(config);
   const posts = createPostModule(
     config,
     database,
@@ -107,6 +121,14 @@ export function createApp(dependencies: AppDependencies = {}): Express {
       requireVerified: auth.requireVerified,
     },
     rewardsRepository,
+    {
+      media: media.service,
+      imageModeration,
+      moderationMode: config.MILOX_MODERATION_MODE,
+      ...(dependencies.moderationWorkerWake
+        ? { onModerationQueued: dependencies.moderationWorkerWake }
+        : {}),
+    },
   );
   const users = createUserModule(
     config,
@@ -118,12 +140,6 @@ export function createApp(dependencies: AppDependencies = {}): Express {
       requireVerified: auth.requireVerified,
     },
     posts.service,
-  );
-  const media = createMediaModule(
-    config,
-    database,
-    auth.authenticate,
-    auth.requireVerified,
   );
   const feed = createFeedModule(
     config,

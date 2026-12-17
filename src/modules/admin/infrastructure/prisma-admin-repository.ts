@@ -16,6 +16,7 @@ import {
   ReelReviewStatus,
   ReportStatus,
   SubscriptionStatus,
+  UgcModerationState,
   UserRole,
   UserStatus,
   VerifiedBadgeOrderStatus,
@@ -247,6 +248,7 @@ const postAdminSelect = {
   commentCount: true,
   shareCount: true,
   isHidden: true,
+  moderationState: true,
   deletedAt: true,
   createdAt: true,
   author: {
@@ -300,6 +302,7 @@ const commentAdminSelect = {
   body: true,
   likeCount: true,
   isHidden: true,
+  moderationState: true,
   deletedAt: true,
   createdAt: true,
   author: {
@@ -1532,9 +1535,10 @@ export class PrismaAdminRepository implements AdminRepository {
       if (bucket === "reported") {
         Object.assign(where, openReportPostFilter);
       } else if (bucket === "pending") {
-        where.reports = {
-          some: { status: ReportStatus.UNDER_REVIEW },
-        };
+        where.OR = [
+          { reports: { some: { status: ReportStatus.UNDER_REVIEW } } },
+          { moderationState: UgcModerationState.PENDING },
+        ];
       } else if (bucket === "hidden") {
         where.isHidden = true;
       } else if (query.hidden !== undefined) {
@@ -1575,7 +1579,10 @@ export class PrismaAdminRepository implements AdminRepository {
         this.database.post.count({
           where: {
             deletedAt: null,
-            reports: { some: { status: ReportStatus.UNDER_REVIEW } },
+            OR: [
+              { reports: { some: { status: ReportStatus.UNDER_REVIEW } } },
+              { moderationState: UgcModerationState.PENDING },
+            ],
           },
         }),
         this.database.post.count({
@@ -1603,9 +1610,30 @@ export class PrismaAdminRepository implements AdminRepository {
       }
       const updated = await transaction.post.update({
         where: { id: post.id },
-        data: { isHidden: data.isHidden },
+        data: {
+          isHidden: data.isHidden,
+          ...(!data.isHidden
+            ? {
+                moderationState: UgcModerationState.APPROVED,
+                moderationReason: null,
+                moderatedAt: new Date(),
+              }
+            : {}),
+        },
         select: postAdminSelect,
       });
+      if (!data.isHidden) {
+        const attachments = await transaction.postMedia.findMany({
+          where: { postId: post.id },
+          select: { mediaAssetId: true },
+        });
+        if (attachments.length > 0) {
+          await transaction.mediaAsset.updateMany({
+            where: { id: { in: attachments.map((a) => a.mediaAssetId) } },
+            data: { visibility: MediaVisibility.PUBLIC },
+          });
+        }
+      }
       const actionCode = data.isHidden ? "POST_HIDDEN" : "POST_UNHIDDEN";
       await transaction.moderationAction.create({
         data: {
@@ -4897,9 +4925,9 @@ function isUuid(value: string): boolean {
 function mapAdminPost(
   post: Prisma.PostGetPayload<{ select: typeof postAdminSelect }>,
 ): AdminPostRecord {
-  const hasPendingReview = post.reports.some(
-    (report) => report.status === ReportStatus.UNDER_REVIEW,
-  );
+  const hasPendingReview =
+    post.moderationState === UgcModerationState.PENDING ||
+    post.reports.some((report) => report.status === ReportStatus.UNDER_REVIEW);
   return {
     id: post.id,
     authorId: post.author.id,

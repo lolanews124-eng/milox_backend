@@ -533,6 +533,7 @@ export class PrismaFeedRepository implements FeedRepository {
       {
         deletedAt: null,
         isHidden: false,
+        moderationState: "APPROVED",
         author: { is: authorWhere },
       },
     ];

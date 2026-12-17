@@ -4,7 +4,7 @@ import type {
   UserRole,
   UserStatus,
 } from "@prisma/client";
-import { unlink } from "node:fs/promises";
+import { copyFile, mkdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import { AppError } from "../../../../shared/errors/app-error.js";
@@ -669,6 +669,35 @@ export class AdminService {
       });
       if (!post) {
         throw new AppError("ADMIN_POST_NOT_FOUND", "Post not found", 404);
+      }
+      if (!input.isHidden && this.database) {
+        const attachments = await this.database.postMedia.findMany({
+          where: { postId },
+          select: { mediaAsset: { select: { id: true, storageKey: true } } },
+        });
+        const root = path.resolve(this.uploadRoot);
+        for (const { mediaAsset } of attachments) {
+          if (!mediaAsset.storageKey.startsWith("private/")) continue;
+          const nextKey = `public/${mediaAsset.storageKey.slice("private/".length)}`;
+          const fromPath = path.resolve(root, mediaAsset.storageKey);
+          const toPath = path.resolve(root, nextKey);
+          if (
+            fromPath.startsWith(`${root}${path.sep}`) &&
+            toPath.startsWith(`${root}${path.sep}`)
+          ) {
+            await mkdir(path.dirname(toPath), { recursive: true });
+            try {
+              await rename(fromPath, toPath);
+            } catch {
+              await copyFile(fromPath, toPath);
+              await unlink(fromPath).catch(() => undefined);
+            }
+          }
+          await this.database.mediaAsset.updateMany({
+            where: { id: mediaAsset.id },
+            data: { storageKey: nextKey, visibility: "PUBLIC" },
+          });
+        }
       }
       return presentAdminPost(post);
     } catch (error) {
@@ -2504,10 +2533,14 @@ export class AdminService {
       action: "approve" | "reject" | "remove";
     },
   ) {
-    return resolveUgcReview(this.requireDatabase(), {
-      actorUserId,
-      ...input,
-    });
+    return resolveUgcReview(
+      this.requireDatabase(),
+      {
+        actorUserId,
+        ...input,
+      },
+      this.uploadRoot,
+    );
   }
 }
 

@@ -1,4 +1,4 @@
-import type { ReportStatus, PostKind } from "@prisma/client";
+import type { Prisma, ReportStatus, PostKind } from "@prisma/client";
 
 import type { PostViewRecord } from "../post-view.js";
 
@@ -8,10 +8,23 @@ export interface CreatePostData {
   mediaIds: string[];
   idempotencyKey?: string;
   requestHash?: string;
-  /** Server-side keyword moderation — never accept from client. */
+  /** Server-side keyword/image moderation — never accept from client. */
   moderationState?: "APPROVED" | "PENDING" | "REJECTED" | "REMOVED";
   moderationReason?: string | null;
   isHidden?: boolean;
+  moderationOutbox?: {
+    eventType: string;
+    payload: Record<string, unknown>;
+  };
+}
+
+export interface PostModerationStatusRecord {
+  id: string;
+  moderationState: "APPROVED" | "PENDING" | "REJECTED" | "REMOVED";
+  isHidden: boolean;
+  moderationReason: string | null;
+  deletedAt: Date | null;
+  post?: PostViewRecord | null;
 }
 
 export interface PostPageQuery {
@@ -64,12 +77,19 @@ export interface CreateProfileUpdatePostData {
 
 export interface PostRepository {
   create(data: CreatePostData): Promise<CreatedPost>;
+  findReplay?(
+    data: Pick<CreatePostData, "authorId" | "idempotencyKey" | "requestHash">,
+  ): Promise<CreatedPost | null>;
   getPostingSpamSnapshot(
     authorId: string,
     query: PostSpamSnapshotQuery,
   ): Promise<PostSpamSnapshot>;
   createProfileUpdatePost(data: CreateProfileUpdatePostData): Promise<void>;
   findVisible(postId: string, viewerId?: string): Promise<PostViewRecord | null>;
+  findModerationStatus?(
+    postId: string,
+    authorId: string,
+  ): Promise<PostModerationStatusRecord | null>;
   listByUsername(query: PostPageQuery): Promise<PostViewRecord[] | null>;
   listSaved(query: SavedPageQuery): Promise<SavedPostRecord[]>;
   listTrendingHashtags(limit: number): Promise<HashtagRecord[]>;

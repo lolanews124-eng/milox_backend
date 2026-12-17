@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, open, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { MediaKind, MediaVisibility } from "@prisma/client";
@@ -50,6 +50,7 @@ export class MediaService {
     ownerUserId: string,
     kind: MediaKind,
     input: Buffer,
+    options?: { visibility?: MediaVisibility },
   ): Promise<object> {
     if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
       throw new AppError(
@@ -107,7 +108,11 @@ export class MediaService {
     const id = randomUUID();
     const directory = kindDirectory(kind);
     const isChatImage = kind === MediaKind.CHAT_IMAGE;
-    const storageKey = `${isChatImage ? "private" : "public"}/${directory}/${id}.webp`;
+    const visibility = isChatImage
+      ? MediaVisibility.MATCH_ONLY
+      : (options?.visibility ?? MediaVisibility.PUBLIC);
+    const isPrivate = visibility !== MediaVisibility.PUBLIC;
+    const storageKey = `${isPrivate ? "private" : "public"}/${directory}/${id}.webp`;
     const absolutePath = path.resolve(this.config.UPLOAD_ROOT, storageKey);
     const temporaryPath = `${absolutePath}.tmp`;
     await mkdir(path.dirname(absolutePath), { recursive: true });
@@ -119,9 +124,7 @@ export class MediaService {
         id,
         ownerUserId,
         kind,
-        visibility: isChatImage
-          ? MediaVisibility.MATCH_ONLY
-          : MediaVisibility.PUBLIC,
+        visibility,
         storageKey,
         mimeType: "image/webp",
         byteSize: output.info.size,
@@ -134,7 +137,7 @@ export class MediaService {
       return {
         id: record.id,
         kind: record.kind,
-        url: isChatImage
+        url: isPrivate
           ? null
           : `${this.config.API_PUBLIC_URL.replace(/\/$/, "")}/api/v1/media/${record.id}`,
         mimeType: record.mimeType,
@@ -252,6 +255,177 @@ export class MediaService {
     const absolutePath = path.resolve(this.config.UPLOAD_ROOT, record.storageKey);
     await unlink(absolutePath).catch(() => undefined);
     await this.repository.hardDelete(mediaId).catch(() => undefined);
+  }
+
+  async readOwnedPostImagesForModeration(
+    mediaIds: string[],
+    ownerUserId: string,
+  ): Promise<
+    Array<{ id: string; bytes: Buffer; mimeType: string; filename: string }>
+  > {
+    if (mediaIds.length === 0) return [];
+    if (!this.repository.findOwnedUnattachedPostImages) {
+      throw new AppError(
+        "MEDIA_NOT_OWNED",
+        "Every image must be an unused post image owned by you",
+        403,
+      );
+    }
+    const records = await this.repository.findOwnedUnattachedPostImages(
+      mediaIds,
+      ownerUserId,
+    );
+    if (records.length !== mediaIds.length) {
+      throw new AppError(
+        "MEDIA_NOT_OWNED",
+        "Every image must be an unused post image owned by you",
+        403,
+      );
+    }
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+    const items: Array<{
+      id: string;
+      bytes: Buffer;
+      mimeType: string;
+      filename: string;
+    }> = [];
+    for (const id of mediaIds) {
+      const record = byId.get(id);
+      if (!record) {
+        throw new AppError(
+          "MEDIA_NOT_OWNED",
+          "Every image must be an unused post image owned by you",
+          403,
+        );
+      }
+      const absolutePath = path.resolve(uploadRoot, record.storageKey);
+      if (!absolutePath.startsWith(`${uploadRoot}${path.sep}`)) {
+        throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
+      }
+      let bytes: Buffer;
+      try {
+        bytes = await readFile(absolutePath);
+      } catch {
+        throw new AppError(
+          "MEDIA_NOT_FOUND",
+          "Uploaded image file is missing; please re-upload",
+          404,
+        );
+      }
+      items.push({
+        id: record.id,
+        bytes,
+        mimeType: record.mimeType,
+        filename: `${record.id}.webp`,
+      });
+    }
+    return items;
+  }
+
+  async promotePostMediaToPublic(mediaIds: string[]): Promise<void> {
+    if (
+      mediaIds.length === 0 ||
+      !this.repository.findByIds ||
+      !this.repository.markPublic
+    ) {
+      return;
+    }
+    const records = await this.repository.findByIds(mediaIds);
+    const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+    for (const record of records) {
+      let nextKey = record.storageKey;
+      if (record.storageKey.startsWith("private/")) {
+        nextKey = `public/${record.storageKey.slice("private/".length)}`;
+        const fromPath = path.resolve(uploadRoot, record.storageKey);
+        const toPath = path.resolve(uploadRoot, nextKey);
+        if (
+          fromPath.startsWith(`${uploadRoot}${path.sep}`) &&
+          toPath.startsWith(`${uploadRoot}${path.sep}`)
+        ) {
+          await mkdir(path.dirname(toPath), { recursive: true });
+          await moveFile(fromPath, toPath).catch(() => undefined);
+        }
+      }
+      if (record.visibility !== MediaVisibility.PUBLIC || nextKey !== record.storageKey) {
+        await this.repository.markPublic(record.id, nextKey);
+      }
+    }
+  }
+
+  async discardPostUploads(
+    mediaIds: string[],
+    ownerUserId: string,
+  ): Promise<void> {
+    if (mediaIds.length === 0) return;
+    if (this.repository.findOwnedUnattachedPostImages) {
+      const owned = await this.repository.findOwnedUnattachedPostImages(
+        mediaIds,
+        ownerUserId,
+      );
+      const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+      for (const record of owned) {
+        const absolutePath = path.resolve(uploadRoot, record.storageKey);
+        if (absolutePath.startsWith(`${uploadRoot}${path.sep}`)) {
+          await unlink(absolutePath).catch(() => undefined);
+        }
+        await this.repository.hardDelete(record.id).catch(() => undefined);
+      }
+      return;
+    }
+    for (const mediaId of mediaIds) {
+      await this.discardUpload(mediaId, ownerUserId);
+    }
+  }
+
+  async readPostMediaForModeration(
+    mediaIds: string[],
+  ): Promise<
+    Array<{ id: string; bytes: Buffer; mimeType: string; filename: string }>
+  > {
+    if (mediaIds.length === 0 || !this.repository.findByIds) return [];
+    const records = await this.repository.findByIds(mediaIds);
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+    const items: Array<{
+      id: string;
+      bytes: Buffer;
+      mimeType: string;
+      filename: string;
+    }> = [];
+    for (const id of mediaIds) {
+      const record = byId.get(id);
+      if (!record) {
+        throw new Error(`Post media asset ${id} missing or deleted`);
+      }
+      const absolutePath = path.resolve(uploadRoot, record.storageKey);
+      if (!absolutePath.startsWith(`${uploadRoot}${path.sep}`)) {
+        throw new Error(`Post media asset ${id} outside upload root`);
+      }
+      const bytes = await readFile(absolutePath);
+      items.push({
+        id: record.id,
+        bytes,
+        mimeType: record.mimeType,
+        filename: `${record.id}.webp`,
+      });
+    }
+    return items;
+  }
+
+  async discardRejectedPostMedia(mediaIds: string[]): Promise<void> {
+    if (mediaIds.length === 0 || !this.repository.findByIds) return;
+    const records = await this.repository.findByIds(mediaIds);
+    const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+    for (const record of records) {
+      const absolutePath = path.resolve(uploadRoot, record.storageKey);
+      if (absolutePath.startsWith(`${uploadRoot}${path.sep}`)) {
+        await unlink(absolutePath).catch(() => undefined);
+      }
+    }
+    if (this.repository.markPrivateDeleted) {
+      await this.repository.markPrivateDeleted(mediaIds, new Date());
+    }
   }
 
   async resolvePublicMedia(mediaId: string): Promise<{

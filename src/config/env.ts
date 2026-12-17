@@ -175,6 +175,25 @@ const envSchema = z
       .int()
       .positive()
       .default(86_400),
+    /** Standalone milox_moderation service base URL & API key (fail-closed if unset). */
+    MILOX_MODERATION_URL: z.string().url().optional(),
+    MILOX_MODERATION_API_KEY: z.string().min(1).optional(),
+    MILOX_MODERATION_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(120_000)
+      .default(30_000),
+    MILOX_MODERATION_POLICY: z
+      .enum(["strict", "balanced", "lenient"])
+      .default("balanced"),
+    /** async = concurrency-1 PostgreSQL background queue (recommended for VPS); sync = inline check. */
+    MILOX_MODERATION_MODE: z.enum(["async", "sync"]).default("async"),
+    MILOX_MODERATION_POLL_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(2_000),
   })
   .superRefine((environment, context) => {
     if (

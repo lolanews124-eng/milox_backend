@@ -1,3 +1,4 @@
+import { MediaVisibility } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
 
@@ -48,6 +49,7 @@ export class MediaController {
       request.auth.userId,
       kind,
       request.file.buffer,
+      kind === "POST_IMAGE" ? { visibility: MediaVisibility.PRIVATE } : undefined,
     );
     response.status(201).json({
       success: true,

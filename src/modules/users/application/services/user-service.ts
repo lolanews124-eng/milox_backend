@@ -201,6 +201,7 @@ export class UserService {
     const postWhere = {
       deletedAt: null,
       isHidden: false,
+      moderationState: "APPROVED" as const,
       author,
       media: { some: {} },
     };

@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import { MediaKind, type PrismaClient } from "@prisma/client";
 
 import type {
   CreateMediaData,
@@ -34,6 +34,47 @@ export class PrismaMediaRepository implements MediaRepository {
     return this.database.mediaAsset.findFirst({
       where: { id: mediaId, ownerUserId, deletedAt: null },
       select: mediaSelect,
+    });
+  }
+
+  findOwnedUnattachedPostImages(
+    mediaIds: string[],
+    ownerUserId: string,
+  ): Promise<MediaRecord[]> {
+    return this.database.mediaAsset.findMany({
+      where: {
+        id: { in: mediaIds },
+        ownerUserId,
+        kind: MediaKind.POST_IMAGE,
+        deletedAt: null,
+        postMedia: { none: {} },
+      },
+      select: mediaSelect,
+    });
+  }
+
+  findByIds(mediaIds: string[]): Promise<MediaRecord[]> {
+    return this.database.mediaAsset.findMany({
+      where: { id: { in: mediaIds }, deletedAt: null },
+      select: mediaSelect,
+    });
+  }
+
+  async markPublic(mediaId: string, storageKey: string): Promise<void> {
+    await this.database.mediaAsset.update({
+      where: { id: mediaId },
+      data: { visibility: "PUBLIC", storageKey },
+    });
+  }
+
+  async markPrivateDeleted(
+    mediaIds: string[],
+    deletedAt: Date,
+  ): Promise<void> {
+    if (mediaIds.length === 0) return;
+    await this.database.mediaAsset.updateMany({
+      where: { id: { in: mediaIds } },
+      data: { visibility: "PRIVATE", deletedAt },
     });
   }
 

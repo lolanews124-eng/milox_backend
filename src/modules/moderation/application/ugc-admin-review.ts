@@ -1,4 +1,8 @@
+import { copyFile, mkdir, rename, unlink } from "node:fs/promises";
+import path from "node:path";
+
 import {
+  MediaVisibility,
   UgcModerationState,
   type PrismaClient,
 } from "@prisma/client";
@@ -17,6 +21,10 @@ export async function listPendingUgc(
         where: {
           moderationState: UgcModerationState.PENDING,
           deletedAt: null,
+          OR: [
+            { moderationReason: null },
+            { moderationReason: { not: "image:moderation_queued" } },
+          ],
         },
         orderBy: { createdAt: "desc" },
         take: limit,
@@ -28,12 +36,23 @@ export async function listPendingUgc(
           moderatedAt: true,
           createdAt: true,
           author: { select: { id: true, username: true } },
+          media: {
+            orderBy: { sortOrder: "asc" },
+            take: 4,
+            select: {
+              mediaAsset: { select: { id: true, mimeType: true } },
+            },
+          },
         },
       }),
       database.comment.findMany({
         where: {
           moderationState: UgcModerationState.PENDING,
           deletedAt: null,
+          OR: [
+            { moderationReason: null },
+            { moderationReason: { not: "image:moderation_queued" } },
+          ],
         },
         orderBy: { createdAt: "desc" },
         take: limit,
@@ -67,12 +86,23 @@ export async function listPendingUgc(
         },
       }),
       database.post.count({
-        where: { moderationState: UgcModerationState.PENDING, deletedAt: null },
+        where: {
+          moderationState: UgcModerationState.PENDING,
+          deletedAt: null,
+          OR: [
+            { moderationReason: null },
+            { moderationReason: { not: "image:moderation_queued" } },
+          ],
+        },
       }),
       database.comment.count({
         where: {
           moderationState: UgcModerationState.PENDING,
           deletedAt: null,
+          OR: [
+            { moderationReason: null },
+            { moderationReason: { not: "image:moderation_queued" } },
+          ],
         },
       }),
       database.user.count({
@@ -85,7 +115,18 @@ export async function listPendingUgc(
 
   return {
     totals: { posts: postTotal, comments: commentTotal, bios: bioTotal },
-    posts,
+    posts: posts.map((post) => ({
+      id: post.id,
+      body: post.body,
+      moderationReason: post.moderationReason,
+      moderatedAt: post.moderatedAt,
+      createdAt: post.createdAt,
+      author: post.author,
+      media: post.media.map((row) => ({
+        id: row.mediaAsset.id,
+        mimeType: row.mediaAsset.mimeType,
+      })),
+    })),
     comments,
     bios,
     limit,
@@ -101,6 +142,7 @@ export async function resolveUgcReview(
     resourceId: string;
     action: "approve" | "reject" | "remove";
   },
+  uploadRoot?: string,
 ) {
   const now = new Date();
   if (input.resourceType === "post") {
@@ -110,6 +152,14 @@ export async function resolveUgcReview(
         : input.action === "reject"
           ? UgcModerationState.REJECTED
           : UgcModerationState.REMOVED;
+    const postAttachments = await database.postMedia.findMany({
+      where: { postId: input.resourceId },
+      select: {
+        mediaAsset: {
+          select: { id: true, storageKey: true, visibility: true },
+        },
+      },
+    });
     const updated = await database.post.updateMany({
       where: { id: input.resourceId, deletedAt: null },
       data: {
@@ -124,6 +174,49 @@ export async function resolveUgcReview(
     if (updated.count === 0) {
       throw new AppError("NOT_FOUND", "Post not found", 404);
     }
+
+    const resolvedRoot = uploadRoot ? path.resolve(uploadRoot) : null;
+    if (input.action === "approve") {
+      for (const { mediaAsset } of postAttachments) {
+        let nextKey = mediaAsset.storageKey;
+        if (resolvedRoot && mediaAsset.storageKey.startsWith("private/")) {
+          nextKey = `public/${mediaAsset.storageKey.slice("private/".length)}`;
+          const fromPath = path.resolve(resolvedRoot, mediaAsset.storageKey);
+          const toPath = path.resolve(resolvedRoot, nextKey);
+          if (
+            fromPath.startsWith(`${resolvedRoot}${path.sep}`) &&
+            toPath.startsWith(`${resolvedRoot}${path.sep}`)
+          ) {
+            await mkdir(path.dirname(toPath), { recursive: true });
+            await moveMediaFile(fromPath, toPath).catch(() => undefined);
+          }
+        }
+        await database.mediaAsset.updateMany({
+          where: { id: mediaAsset.id },
+          data: {
+            visibility: MediaVisibility.PUBLIC,
+            storageKey: nextKey,
+          },
+        });
+      }
+    } else {
+      for (const { mediaAsset } of postAttachments) {
+        await database.mediaAsset.updateMany({
+          where: { id: mediaAsset.id },
+          data: {
+            visibility: MediaVisibility.PRIVATE,
+            deletedAt: now,
+          },
+        });
+        if (resolvedRoot) {
+          const targetPath = path.resolve(resolvedRoot, mediaAsset.storageKey);
+          if (targetPath.startsWith(`${resolvedRoot}${path.sep}`)) {
+            await unlink(targetPath).catch(() => undefined);
+          }
+        }
+      }
+    }
+
     await database.auditLog.create({
       data: {
         actorType: "ADMIN",
@@ -201,4 +294,13 @@ export async function resolveUgcReview(
     },
   });
   return { ok: true as const, state };
+}
+
+async function moveMediaFile(from: string, to: string): Promise<void> {
+  try {
+    await rename(from, to);
+  } catch {
+    await copyFile(from, to);
+    await unlink(from).catch(() => undefined);
+  }
 }

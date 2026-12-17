@@ -15,6 +15,7 @@ import type {
   CreatedPost,
   HashtagPageQuery,
   HashtagRecord,
+  PostModerationStatusRecord,
   PostPageQuery,
   PostRepository,
   PostSpamSnapshotQuery,
@@ -114,6 +115,21 @@ export class PrismaPostRepository implements PostRepository {
             status: OutboxStatus.PENDING,
           },
         });
+
+        if (data.moderationOutbox) {
+          await transaction.outboxEvent.create({
+            data: {
+              eventType: data.moderationOutbox.eventType,
+              aggregateType: "post",
+              aggregateId: created.id,
+              payload: {
+                ...data.moderationOutbox.payload,
+                postId: created.id,
+              } as Prisma.InputJsonValue,
+              status: OutboxStatus.PENDING,
+            },
+          });
+        }
 
         if (data.idempotencyKey && data.requestHash) {
           await transaction.idempotencyRecord.create({
@@ -267,6 +283,35 @@ export class PrismaPostRepository implements PostRepository {
     });
   }
 
+  async findModerationStatus(
+    postId: string,
+    authorId: string,
+  ): Promise<PostModerationStatusRecord | null> {
+    const row = await this.database.post.findFirst({
+      where: { id: postId, authorId },
+      select: {
+        id: true,
+        moderationState: true,
+        isHidden: true,
+        moderationReason: true,
+        deletedAt: true,
+      },
+    });
+    if (!row) return null;
+    if (
+      row.moderationState === "APPROVED" &&
+      !row.isHidden &&
+      row.deletedAt === null
+    ) {
+      const post = await this.database.post.findUnique({
+        where: { id: postId },
+        select: postViewSelect(authorId),
+      });
+      return { ...row, post };
+    }
+    return row;
+  }
+
   async listByUsername(
     query: PostPageQuery,
   ): Promise<PostViewRecord[] | null> {
@@ -295,6 +340,7 @@ export class PrismaPostRepository implements PostRepository {
         authorId: author.id,
         deletedAt: null,
         isHidden: false,
+        moderationState: "APPROVED",
         ...(query.before
           ? {
               OR: [
@@ -320,6 +366,7 @@ export class PrismaPostRepository implements PostRepository {
         post: {
           deletedAt: null,
           isHidden: false,
+          moderationState: "APPROVED",
           author: { is: visibleAuthorWhere(query.viewerId) },
         },
         ...(query.before
@@ -382,6 +429,7 @@ export class PrismaPostRepository implements PostRepository {
       where: {
         deletedAt: null,
         isHidden: false,
+        moderationState: "APPROVED",
         hashtags: { some: { hashtag: { tag: query.tag } } },
         author: { is: visibleAuthorWhere(query.viewerId) },
         ...(query.before
@@ -633,8 +681,8 @@ export class PrismaPostRepository implements PostRepository {
     }
   }
 
-  private async findReplay(
-    data: CreatePostData,
+  async findReplay(
+    data: Pick<CreatePostData, "authorId" | "idempotencyKey" | "requestHash">,
   ): Promise<CreatedPost | null> {
     if (!data.idempotencyKey || !data.requestHash) return null;
     const record = await this.database.idempotencyRecord.findUnique({

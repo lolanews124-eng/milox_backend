@@ -15,6 +15,7 @@ import { CallLifecycleWorker } from "./jobs/calls/call-lifecycle-worker.js";
 import { ChatOutboxWorker } from "./jobs/chat/chat-outbox-worker.js";
 import { EmailWorker } from "./jobs/email/email-worker.js";
 import { FeedScoreWorker } from "./jobs/feed/feed-score-worker.js";
+import { ImageModerationWorker } from "./jobs/moderation/image-moderation-worker.js";
 import { NotificationOutboxWorker } from "./jobs/notifications/notification-outbox-worker.js";
 import { SubscriptionExpiryWorker } from "./jobs/premium/subscription-expiry-worker.js";
 import { InactiveAccountWorker } from "./jobs/users/inactive-account-worker.js";
@@ -27,6 +28,9 @@ import { PrismaCommentRepository } from "./modules/comments/infrastructure/prism
 import { FeedCursorCodec } from "./modules/feed/application/services/feed-cursor.js";
 import { FollowService } from "./modules/follows/application/services/follow-service.js";
 import { PrismaFollowRepository } from "./modules/follows/infrastructure/prisma-follow-repository.js";
+import { MediaService } from "./modules/media/application/services/media-service.js";
+import { PrismaMediaRepository } from "./modules/media/infrastructure/prisma-media-repository.js";
+import { createImageModerationClient } from "./modules/moderation/application/image-moderation.js";
 import { createOfficialChatModule } from "./modules/official-chat/index.js";
 import { PostService } from "./modules/posts/application/services/post-service.js";
 import { PrismaPostRepository } from "./modules/posts/infrastructure/prisma-post-repository.js";
@@ -61,6 +65,7 @@ const port = config.PORT;
 const chatOutboxHooks = {
   wakeChat: () => {},
   wakeNotification: () => {},
+  wakeModeration: () => {},
   wakeAll: () => {
     chatOutboxHooks.wakeChat();
     chatOutboxHooks.wakeNotification();
@@ -74,6 +79,7 @@ let io: Server<
   ChatSocketData
 >;
 let chatOutboxWorker: ChatOutboxWorker;
+let imageModerationWorker: ImageModerationWorker;
 let notificationOutboxWorker: NotificationOutboxWorker;
 let httpServer: ReturnType<typeof createServer>;
 
@@ -83,11 +89,22 @@ async function bootstrap(): Promise<void> {
   const officialChat = await createOfficialChatModule(prisma, {
     wakeOutbox: () => chatOutboxHooks.wakeAll(),
   });
+  const imageModerationClient = createImageModerationClient(config);
+  imageModerationWorker = new ImageModerationWorker(
+    prisma,
+    new MediaService(new PrismaMediaRepository(prisma), config),
+    imageModerationClient,
+    config,
+  );
+  chatOutboxHooks.wakeModeration = () => imageModerationWorker.wake();
+
   const app = createApp({
     chatOutboxWake: () => chatOutboxHooks.wakeAll(),
     signupOfficialChat: officialChat.signupWriter,
     officialChat: officialChat.service,
     calls: callService,
+    imageModeration: imageModerationClient,
+    moderationWorkerWake: () => chatOutboxHooks.wakeModeration(),
     onEmailSettingsUpdated: () => emailWorker.invalidateCache(),
   });
   httpServer = createServer(app);
@@ -185,6 +202,7 @@ async function bootstrap(): Promise<void> {
     callLifecycleWorker.start();
     void chatOutboxWorker.start();
     void notificationOutboxWorker.start();
+    void imageModerationWorker.start();
     botActivityWorker.start();
   });
 }
@@ -203,6 +221,7 @@ async function shutdown(signal: string): Promise<void> {
   callLifecycleWorker.stop();
   chatOutboxWorker.stop();
   notificationOutboxWorker.stop();
+  imageModerationWorker.stop();
   botActivityWorker.stop();
   await io.close();
   await prisma.$disconnect();
