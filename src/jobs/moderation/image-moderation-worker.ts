@@ -1,4 +1,5 @@
 import {
+  MediaVisibility,
   OutboxStatus,
   UgcModerationState,
   type OutboxEvent,
@@ -9,13 +10,26 @@ import { z } from "zod";
 import type { AppConfig } from "../../config/env.js";
 import type { MediaService } from "../../modules/media/application/services/media-service.js";
 import {
+  MEDIA_IMAGE_MODERATION_EVENT,
   ModerationUnavailableError,
+  POST_IMAGE_MODERATION_EVENT,
+  STORY_IMAGE_MODERATION_EVENT,
   type ImageModerationClient,
 } from "../../modules/moderation/application/image-moderation.js";
 import { claimNextOutboxEvent } from "../../shared/claim-outbox-event.js";
 import { nextOutboxPollDelay, OUTBOX_STALE_RECOVERY_MS } from "../outbox-poll.js";
 
-export const POST_IMAGE_MODERATION_EVENT = "post.moderate_images";
+export {
+  MEDIA_IMAGE_MODERATION_EVENT,
+  POST_IMAGE_MODERATION_EVENT,
+  STORY_IMAGE_MODERATION_EVENT,
+};
+
+const ALL_MODERATION_EVENTS = [
+  POST_IMAGE_MODERATION_EVENT,
+  STORY_IMAGE_MODERATION_EVENT,
+  MEDIA_IMAGE_MODERATION_EVENT,
+];
 const IDLE_CAP_MS = 10_000;
 const MAX_ATTEMPTS = 5;
 
@@ -25,6 +39,20 @@ const payloadSchema = z.object({
   mediaIds: z.array(z.uuid()).min(1).max(10),
   textPending: z.boolean().default(false),
   textReason: z.string().nullable().default(null),
+  requestId: z.string().optional(),
+});
+
+const storyPayloadSchema = z.object({
+  storyId: z.uuid(),
+  authorId: z.uuid(),
+  mediaId: z.uuid(),
+  requestId: z.string().optional(),
+});
+
+const mediaPayloadSchema = z.object({
+  mediaId: z.uuid(),
+  ownerUserId: z.uuid(),
+  kind: z.string(),
   requestId: z.string().optional(),
 });
 
@@ -101,9 +129,10 @@ export class ImageModerationWorker {
         for (let index = 0; index < 50; index += 1) {
           let event: OutboxEvent | null;
           try {
-            event = await claimNextOutboxEvent(this.database, [
-              POST_IMAGE_MODERATION_EVENT,
-            ]);
+            event = await claimNextOutboxEvent(
+              this.database,
+              ALL_MODERATION_EVENTS,
+            );
           } catch (error) {
             console.warn(
               "Image moderation outbox claim deferred",
@@ -150,6 +179,18 @@ export class ImageModerationWorker {
   }
 
   async processEvent(event: OutboxEvent): Promise<void> {
+    if (event.eventType === STORY_IMAGE_MODERATION_EVENT) {
+      await this.processStoryEvent(event);
+      return;
+    }
+    if (event.eventType === MEDIA_IMAGE_MODERATION_EVENT) {
+      await this.processMediaEvent(event);
+      return;
+    }
+    await this.processPostEvent(event);
+  }
+
+  private async processPostEvent(event: OutboxEvent): Promise<void> {
     const payload = payloadSchema.parse(event.payload);
     const post = await this.database.post.findFirst({
       where: { id: payload.postId, deletedAt: null },
@@ -201,7 +242,10 @@ export class ImageModerationWorker {
             });
           }
         });
-        await this.media.discardRejectedPostMedia(payload.mediaIds);
+        await this.media.discardRejectedPostMedia(payload.mediaIds, {
+          moderationState: UgcModerationState.REJECTED,
+          moderationReason: `image:rejected(score=${verdict.nsfwScore.toFixed(2)})`,
+        });
         return;
       }
 
@@ -245,21 +289,192 @@ export class ImageModerationWorker {
     });
   }
 
-  private async failOrRetry(event: OutboxEvent, error: unknown): Promise<void> {
-    const payload = payloadSchema.safeParse(event.payload);
-    if (payload.success) {
-      await this.database.post.updateMany({
-        where: {
-          id: payload.data.postId,
-          deletedAt: null,
-          moderationState: UgcModerationState.PENDING,
-        },
+  private async processStoryEvent(event: OutboxEvent): Promise<void> {
+    const payload = storyPayloadSchema.parse(event.payload);
+    const story = await this.database.story.findFirst({
+      where: { id: payload.storyId, deletedAt: null },
+      select: {
+        id: true,
+        moderationState: true,
+        moderationReason: true,
+      },
+    });
+    if (!story) return;
+    if (
+      story.moderationState !== UgcModerationState.PENDING &&
+      story.moderationReason !== "image:moderation_queued" &&
+      story.moderationReason !== "image:moderation_unavailable"
+    ) {
+      return;
+    }
+
+    const images = await this.media.readPostMediaForModeration([payload.mediaId]);
+    const image = images[0];
+    if (!image) {
+      throw new Error(`Story media asset ${payload.mediaId} missing`);
+    }
+
+    const verdict = await this.imageModeration.moderateImage({
+      bytes: image.bytes,
+      mimeType: image.mimeType,
+      filename: image.filename,
+      requestId: payload.requestId,
+    });
+
+    if (verdict.decision === "REJECTED") {
+      const now = new Date();
+      const reason = `image:rejected(score=${verdict.nsfwScore.toFixed(2)})`;
+      await this.database.story.updateMany({
+        where: { id: payload.storyId, deletedAt: null },
         data: {
+          moderationState: UgcModerationState.REJECTED,
           isHidden: true,
-          moderationReason: "image:moderation_unavailable",
-          moderatedAt: new Date(),
+          deletedAt: now,
+          moderatedAt: now,
+          moderationReason: reason,
         },
       });
+      await this.media.discardRejectedPostMedia([payload.mediaId], {
+        moderationState: UgcModerationState.REJECTED,
+        moderationReason: reason,
+      });
+      return;
+    }
+
+    if (verdict.decision === "MANUAL_REVIEW") {
+      await this.database.story.updateMany({
+        where: { id: payload.storyId, deletedAt: null },
+        data: {
+          moderationState: UgcModerationState.PENDING,
+          isHidden: true,
+          moderatedAt: new Date(),
+          moderationReason: `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
+        },
+      });
+      return;
+    }
+
+    await this.media.promotePostMediaToPublic([payload.mediaId]);
+    await this.database.story.updateMany({
+      where: {
+        id: payload.storyId,
+        deletedAt: null,
+        moderationState: UgcModerationState.PENDING,
+      },
+      data: {
+        moderationState: UgcModerationState.APPROVED,
+        isHidden: false,
+        moderatedAt: new Date(),
+        moderationReason: null,
+      },
+    });
+  }
+
+  private async processMediaEvent(event: OutboxEvent): Promise<void> {
+    const payload = mediaPayloadSchema.parse(event.payload);
+    const asset = await this.database.mediaAsset.findFirst({
+      where: { id: payload.mediaId, deletedAt: null },
+      select: {
+        id: true,
+        moderationState: true,
+        moderationReason: true,
+      },
+    });
+    if (!asset) return;
+    if (
+      asset.moderationState !== UgcModerationState.PENDING &&
+      asset.moderationReason !== "image:moderation_queued" &&
+      asset.moderationReason !== "image:moderation_unavailable"
+    ) {
+      return;
+    }
+
+    const images = await this.media.readPostMediaForModeration([payload.mediaId]);
+    const image = images[0];
+    if (!image) {
+      throw new Error(`Media asset ${payload.mediaId} missing`);
+    }
+
+    const verdict = await this.imageModeration.moderateImage({
+      bytes: image.bytes,
+      mimeType: image.mimeType,
+      filename: image.filename,
+      requestId: payload.requestId,
+    });
+
+    if (verdict.decision === "REJECTED") {
+      await this.media.discardRejectedPostMedia([payload.mediaId], {
+        moderationState: UgcModerationState.REJECTED,
+        moderationReason: `image:rejected(score=${verdict.nsfwScore.toFixed(2)})`,
+      });
+      return;
+    }
+
+    if (verdict.decision === "MANUAL_REVIEW") {
+      await this.database.mediaAsset.updateMany({
+        where: { id: payload.mediaId, deletedAt: null },
+        data: {
+          visibility: MediaVisibility.PRIVATE,
+          moderationState: UgcModerationState.PENDING,
+          moderatedAt: new Date(),
+          moderationReason: `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
+        },
+      });
+      return;
+    }
+
+    await this.media.promotePostMediaToPublic([payload.mediaId]);
+  }
+
+  private async failOrRetry(event: OutboxEvent, error: unknown): Promise<void> {
+    if (event.eventType === STORY_IMAGE_MODERATION_EVENT) {
+      const storyPayload = storyPayloadSchema.safeParse(event.payload);
+      if (storyPayload.success) {
+        await this.database.story.updateMany({
+          where: {
+            id: storyPayload.data.storyId,
+            deletedAt: null,
+            moderationState: UgcModerationState.PENDING,
+          },
+          data: {
+            isHidden: true,
+            moderationReason: "image:moderation_unavailable",
+            moderatedAt: new Date(),
+          },
+        });
+      }
+    } else if (event.eventType === MEDIA_IMAGE_MODERATION_EVENT) {
+      const mediaPayload = mediaPayloadSchema.safeParse(event.payload);
+      if (mediaPayload.success) {
+        await this.database.mediaAsset.updateMany({
+          where: {
+            id: mediaPayload.data.mediaId,
+            deletedAt: null,
+            moderationState: UgcModerationState.PENDING,
+          },
+          data: {
+            visibility: MediaVisibility.PRIVATE,
+            moderationReason: "image:moderation_unavailable",
+            moderatedAt: new Date(),
+          },
+        });
+      }
+    } else {
+      const payload = payloadSchema.safeParse(event.payload);
+      if (payload.success) {
+        await this.database.post.updateMany({
+          where: {
+            id: payload.data.postId,
+            deletedAt: null,
+            moderationState: UgcModerationState.PENDING,
+          },
+          data: {
+            isHidden: true,
+            moderationReason: "image:moderation_unavailable",
+            moderatedAt: new Date(),
+          },
+        });
+      }
     }
 
     const message =
@@ -283,7 +498,7 @@ export class ImageModerationWorker {
     await this.database.outboxEvent.updateMany({
       where: {
         status: OutboxStatus.PROCESSING,
-        eventType: POST_IMAGE_MODERATION_EVENT,
+        eventType: { in: ALL_MODERATION_EVENTS },
         updatedAt: { lt: staleBefore },
       },
       data: {

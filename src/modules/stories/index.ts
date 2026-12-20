@@ -2,7 +2,10 @@ import type { PrismaClient } from "@prisma/client";
 import type { RequestHandler, Router } from "express";
 
 import type { AppConfig } from "../../config/env.js";
-import { StoryService } from "./application/services/story-service.js";
+import {
+  StoryService,
+  type StoryServiceDependencies,
+} from "./application/services/story-service.js";
 import { PrismaStoryRepository } from "./infrastructure/prisma-story-repository.js";
 import { StoryController } from "./presentation/story-controller.js";
 import { createStoryRouter } from "./presentation/story-router.js";
@@ -19,9 +22,10 @@ export function createStoryModule(
     authenticate: RequestHandler;
     requireVerified: RequestHandler;
   },
+  dependencies?: StoryServiceDependencies,
 ): StoryModule {
   const repository = new PrismaStoryRepository(database);
-  const service = new StoryService(repository, config);
+  const service = new StoryService(repository, config, dependencies);
   const controller = new StoryController(service);
   const router = createStoryRouter(
     controller,

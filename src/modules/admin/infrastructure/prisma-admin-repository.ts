@@ -1754,6 +1754,8 @@ export class PrismaAdminRepository implements AdminRepository {
       where.deletedAt = { not: null };
     } else if (bucket === "active") {
       where.deletedAt = null;
+      where.isHidden = false;
+      where.moderationState = UgcModerationState.APPROVED;
       where.expiresAt = { gt: now };
     } else if (bucket === "expired") {
       where.deletedAt = null;
@@ -1785,7 +1787,12 @@ export class PrismaAdminRepository implements AdminRepository {
       await Promise.all([
         this.database.story.count({ where: notDeleted }),
         this.database.story.count({
-          where: { ...notDeleted, expiresAt: { gt: now } },
+          where: {
+            ...notDeleted,
+            isHidden: false,
+            moderationState: UgcModerationState.APPROVED,
+            expiresAt: { gt: now },
+          },
         }),
         this.database.story.count({
           where: { ...notDeleted, expiresAt: { lte: now } },

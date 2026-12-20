@@ -3,13 +3,18 @@ import { createReadStream } from "node:fs";
 import { copyFile, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { MediaKind, MediaVisibility } from "@prisma/client";
+import { MediaKind, MediaVisibility, type UgcModerationState } from "@prisma/client";
 import { fileTypeFromBuffer } from "file-type";
 import sharp from "sharp";
 
 import type { AppConfig } from "../../../../config/env.js";
 import { AppError } from "../../../../shared/errors/app-error.js";
-import type { MediaRepository } from "../ports/media-repository.js";
+import {
+  FailClosedImageModerationClient,
+  MEDIA_IMAGE_MODERATION_EVENT,
+  type ImageModerationClient,
+} from "../../../moderation/application/image-moderation.js";
+import type { MediaRecord, MediaRepository } from "../ports/media-repository.js";
 
 const MAX_VIDEO_BYTES = 10 * 1024 * 1024;
 
@@ -40,18 +45,69 @@ const KIND_BUDGETS: Partial<
 const QUALITY_STEPS = [82, 74, 66, 58, 50, 42] as const;
 const EDGE_FALLBACK_FACTORS = [1, 0.85, 0.72, 0.6] as const;
 
+export interface MediaServiceDependencies {
+  imageModeration?: ImageModerationClient;
+  moderationMode?: "async" | "sync";
+  onModerationQueued?: () => void;
+}
+
+export interface ModeratedMediaUploadResult {
+  asset: {
+    id: string;
+    kind: MediaKind;
+    url: string | null;
+    mimeType: string;
+    width: number | null;
+    height: number | null;
+    createdAt: string;
+  };
+  moderationStatus: "APPROVED" | "PENDING";
+  moderationQueued?: boolean;
+  warning?: string;
+}
+
 export class MediaService {
+  private readonly imageModeration: ImageModerationClient | undefined;
+  private readonly moderationMode: "async" | "sync";
+  private readonly onModerationQueued: (() => void) | undefined;
+  private syncModerationChain: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly repository: MediaRepository,
     private readonly config: AppConfig,
-  ) {}
+    dependencies: MediaServiceDependencies = {},
+  ) {
+    this.imageModeration = dependencies.imageModeration;
+    this.moderationMode =
+      dependencies.moderationMode ??
+      config.MILOX_MODERATION_MODE ??
+      "async";
+    this.onModerationQueued = dependencies.onModerationQueued;
+  }
 
   async uploadImage(
     ownerUserId: string,
     kind: MediaKind,
     input: Buffer,
-    options?: { visibility?: MediaVisibility },
-  ): Promise<object> {
+    options?: {
+      visibility?: MediaVisibility;
+      moderationState?: UgcModerationState;
+      moderationReason?: string | null;
+      moderatedAt?: Date | null;
+      moderationOutbox?: {
+        eventType: string;
+        payload: Record<string, unknown>;
+      };
+    },
+  ): Promise<{
+    id: string;
+    kind: MediaKind;
+    url: string | null;
+    mimeType: string;
+    width: number | null;
+    height: number | null;
+    createdAt: string;
+  }> {
     if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
       throw new AppError(
         "UNSUPPORTED_MEDIA_TYPE",
@@ -60,6 +116,232 @@ export class MediaService {
       );
     }
 
+    const encoded = await this.encodeImageForKind(kind, input);
+
+    const id = randomUUID();
+    const directory = kindDirectory(kind);
+    const isChatImage = kind === MediaKind.CHAT_IMAGE;
+    const visibility = isChatImage
+      ? MediaVisibility.MATCH_ONLY
+      : (options?.visibility ?? MediaVisibility.PUBLIC);
+    const isPrivate = visibility !== MediaVisibility.PUBLIC;
+    const storageKey = `${isPrivate ? "private" : "public"}/${directory}/${id}.webp`;
+    const absolutePath = path.resolve(this.config.UPLOAD_ROOT, storageKey);
+    const temporaryPath = `${absolutePath}.tmp`;
+    await mkdir(path.dirname(absolutePath), { recursive: true });
+    await writeFile(temporaryPath, encoded.data, { flag: "wx" });
+    await rename(temporaryPath, absolutePath);
+
+    try {
+      const record = await this.repository.create({
+        id,
+        ownerUserId,
+        kind,
+        visibility,
+        storageKey,
+        mimeType: "image/webp",
+        byteSize: encoded.info.size,
+        width: encoded.info.width,
+        height: encoded.info.height,
+        checksumSha256: createHash("sha256")
+          .update(encoded.data)
+          .digest("hex"),
+        ...(options?.moderationState !== undefined
+          ? { moderationState: options.moderationState }
+          : {}),
+        ...(options?.moderationReason !== undefined
+          ? { moderationReason: options.moderationReason }
+          : {}),
+        ...(options?.moderatedAt !== undefined
+          ? { moderatedAt: options.moderatedAt }
+          : {}),
+        ...(options?.moderationOutbox
+          ? { moderationOutbox: options.moderationOutbox }
+          : {}),
+      });
+      return presentMediaAsset(record, this.config.API_PUBLIC_URL);
+    } catch (error: unknown) {
+      await unlink(absolutePath).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async uploadModeratedProfileImage(
+    ownerUserId: string,
+    kind: typeof MediaKind.PROFILE_PHOTO | typeof MediaKind.COVER_PHOTO,
+    input: Buffer,
+    requestId?: string,
+  ): Promise<ModeratedMediaUploadResult> {
+    const moderator =
+      this.imageModeration ?? new FailClosedImageModerationClient();
+    if (
+      this.moderationMode === "async" &&
+      moderator instanceof FailClosedImageModerationClient
+    ) {
+      throw new AppError(
+        "MODERATION_UNAVAILABLE",
+        "Moderation is temporarily unavailable. Please retry.",
+        503,
+      );
+    }
+
+    if (this.moderationMode === "async") {
+      const asset = await this.uploadImage(ownerUserId, kind, input, {
+        visibility: MediaVisibility.PRIVATE,
+        moderationState: "PENDING",
+        moderationReason: "image:moderation_queued",
+        moderatedAt: new Date(),
+        moderationOutbox: {
+          eventType: MEDIA_IMAGE_MODERATION_EVENT,
+          payload: {
+            ownerUserId,
+            kind,
+            ...(requestId ? { requestId } : {}),
+          },
+        },
+      });
+      this.onModerationQueued?.();
+      return {
+        asset,
+        moderationStatus: "PENDING",
+        moderationQueued: true,
+        warning: "Checking image...",
+      };
+    }
+
+    const encoded = await this.encodeImageForKind(kind, input);
+    const id = randomUUID();
+    const directory = kindDirectory(kind);
+    let verdict;
+    try {
+      verdict = await this.runSerializedSync(() =>
+        moderator.moderateImage({
+          bytes: encoded.data,
+          mimeType: "image/webp",
+          filename: `${id}.webp`,
+          requestId,
+        }),
+      );
+    } catch {
+      throw new AppError(
+        "MODERATION_UNAVAILABLE",
+        "Moderation is temporarily unavailable. Please retry.",
+        503,
+      );
+    }
+
+    if (verdict.decision === "REJECTED") {
+      throw new AppError(
+        "CONTENT_REJECTED",
+        "Image rejected because it violates content guidelines.",
+        422,
+        [
+          {
+            field: "file",
+            issue: `Image violated content guidelines (score=${verdict.nsfwScore.toFixed(2)})`,
+          },
+        ],
+      );
+    }
+
+    const isApproved = verdict.decision === "APPROVED";
+    const visibility = isApproved
+      ? MediaVisibility.PUBLIC
+      : MediaVisibility.PRIVATE;
+    const storageKey = `${isApproved ? "public" : "private"}/${directory}/${id}.webp`;
+    const absolutePath = path.resolve(this.config.UPLOAD_ROOT, storageKey);
+    const temporaryPath = `${absolutePath}.tmp`;
+    await mkdir(path.dirname(absolutePath), { recursive: true });
+    await writeFile(temporaryPath, encoded.data, { flag: "wx" });
+    await rename(temporaryPath, absolutePath);
+
+    try {
+      const record = await this.repository.create({
+        id,
+        ownerUserId,
+        kind,
+        visibility,
+        storageKey,
+        mimeType: "image/webp",
+        byteSize: encoded.info.size,
+        width: encoded.info.width,
+        height: encoded.info.height,
+        checksumSha256: createHash("sha256")
+          .update(encoded.data)
+          .digest("hex"),
+        moderationState: isApproved ? "APPROVED" : "PENDING",
+        moderationReason: isApproved
+          ? null
+          : `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
+        moderatedAt: isApproved ? null : new Date(),
+      });
+      return {
+        asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
+        moderationStatus: isApproved ? "APPROVED" : "PENDING",
+        ...(isApproved ? {} : { warning: "Photo submitted for admin review." }),
+      };
+    } catch (error: unknown) {
+      await unlink(absolutePath).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async getModerationStatus(
+    mediaId: string,
+    ownerUserId: string,
+  ): Promise<{
+    status: "APPROVED" | "QUEUED" | "MANUAL_REVIEW" | "REJECTED" | "UNAVAILABLE";
+    asset?: ReturnType<typeof presentMediaAsset>;
+    reason?: string;
+  }> {
+    if (!this.repository.findModerationStatus) {
+      throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
+    }
+    const record = await this.repository.findModerationStatus(
+      mediaId,
+      ownerUserId,
+    );
+    if (!record) {
+      throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
+    }
+    if (
+      record.moderationState === "APPROVED" &&
+      record.visibility === MediaVisibility.PUBLIC &&
+      !record.deletedAt
+    ) {
+      return {
+        status: "APPROVED",
+        asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
+      };
+    }
+    if (record.moderationState === "REJECTED" || record.deletedAt) {
+      return {
+        status: "REJECTED",
+        reason: "Image rejected because it violates content guidelines.",
+      };
+    }
+    if (record.moderationReason === "image:moderation_unavailable") {
+      return {
+        status: "UNAVAILABLE",
+        reason: "Moderation temporarily unavailable; please retry.",
+      };
+    }
+    if (record.moderationReason === "image:moderation_queued") {
+      return { status: "QUEUED" };
+    }
+    return {
+      status: "MANUAL_REVIEW",
+      reason: "Photo submitted for admin review.",
+    };
+  }
+
+  private async encodeImageForKind(
+    kind: MediaKind,
+    input: Buffer,
+  ): Promise<{
+    data: Buffer;
+    info: { width: number; height: number; size: number };
+  }> {
     const detected = await fileTypeFromBuffer(input);
     if (!detected || !ALLOWED_MIME_TYPES.has(detected.mime)) {
       throw new AppError(
@@ -77,10 +359,6 @@ export class MediaService {
         415,
       );
     }
-    let output: {
-      data: Buffer;
-      info: { width: number; height: number; size: number };
-    };
     try {
       const image = sharp(input, {
         limitInputPixels: 40_000_000,
@@ -95,7 +373,7 @@ export class MediaService {
       ) {
         throw new Error("Invalid image dimensions");
       }
-      output = await encodeWithinBudget(image, budget.maxEdge, budget.maxBytes);
+      return await encodeWithinBudget(image, budget.maxEdge, budget.maxBytes);
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw new AppError(
@@ -104,51 +382,12 @@ export class MediaService {
         415,
       );
     }
+  }
 
-    const id = randomUUID();
-    const directory = kindDirectory(kind);
-    const isChatImage = kind === MediaKind.CHAT_IMAGE;
-    const visibility = isChatImage
-      ? MediaVisibility.MATCH_ONLY
-      : (options?.visibility ?? MediaVisibility.PUBLIC);
-    const isPrivate = visibility !== MediaVisibility.PUBLIC;
-    const storageKey = `${isPrivate ? "private" : "public"}/${directory}/${id}.webp`;
-    const absolutePath = path.resolve(this.config.UPLOAD_ROOT, storageKey);
-    const temporaryPath = `${absolutePath}.tmp`;
-    await mkdir(path.dirname(absolutePath), { recursive: true });
-    await writeFile(temporaryPath, output.data, { flag: "wx" });
-    await rename(temporaryPath, absolutePath);
-
-    try {
-      const record = await this.repository.create({
-        id,
-        ownerUserId,
-        kind,
-        visibility,
-        storageKey,
-        mimeType: "image/webp",
-        byteSize: output.info.size,
-        width: output.info.width,
-        height: output.info.height,
-        checksumSha256: createHash("sha256")
-          .update(output.data)
-          .digest("hex"),
-      });
-      return {
-        id: record.id,
-        kind: record.kind,
-        url: isPrivate
-          ? null
-          : `${this.config.API_PUBLIC_URL.replace(/\/$/, "")}/api/v1/media/${record.id}`,
-        mimeType: record.mimeType,
-        width: record.width,
-        height: record.height,
-        createdAt: record.createdAt.toISOString(),
-      };
-    } catch (error: unknown) {
-      await unlink(absolutePath).catch(() => undefined);
-      throw error;
-    }
+  private runSerializedSync<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.syncModerationChain.then(task, task);
+    this.syncModerationChain = next.catch(() => undefined);
+    return next;
   }
 
   /**
@@ -257,6 +496,54 @@ export class MediaService {
     await this.repository.hardDelete(mediaId).catch(() => undefined);
   }
 
+  async readOwnedStoryImageForModeration(
+    mediaId: string,
+    ownerUserId: string,
+  ): Promise<{ id: string; bytes: Buffer; mimeType: string; filename: string }> {
+    const records = this.repository.findOwnedUnattachedStoryImages
+      ? await this.repository.findOwnedUnattachedStoryImages([mediaId], ownerUserId)
+      : (() => {
+          return this.repository.findOwnedById(mediaId, ownerUserId).then((r) =>
+            r && (r.kind === MediaKind.STORY_IMAGE || r.kind === MediaKind.POST_IMAGE)
+              ? [r]
+              : [],
+          );
+        })();
+    const resolved = await records;
+    const record = resolved[0];
+    if (!record) {
+      throw new AppError(
+        "MEDIA_NOT_OWNED",
+        "Story image must be an unused image owned by you",
+        403,
+      );
+    }
+    const items = await this.readRecordsBytes([record], "Story image");
+    return items[0]!;
+  }
+
+  async discardStoryUpload(
+    mediaId: string,
+    ownerUserId: string,
+  ): Promise<void> {
+    if (this.repository.findOwnedUnattachedStoryImages) {
+      const owned = await this.repository.findOwnedUnattachedStoryImages(
+        [mediaId],
+        ownerUserId,
+      );
+      const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+      for (const record of owned) {
+        const absolutePath = path.resolve(uploadRoot, record.storageKey);
+        if (absolutePath.startsWith(`${uploadRoot}${path.sep}`)) {
+          await unlink(absolutePath).catch(() => undefined);
+        }
+        await this.repository.hardDelete(record.id).catch(() => undefined);
+      }
+      return;
+    }
+    await this.discardUpload(mediaId, ownerUserId);
+  }
+
   async readOwnedPostImagesForModeration(
     mediaIds: string[],
     ownerUserId: string,
@@ -283,14 +570,7 @@ export class MediaService {
       );
     }
     const byId = new Map(records.map((record) => [record.id, record]));
-    const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
-    const items: Array<{
-      id: string;
-      bytes: Buffer;
-      mimeType: string;
-      filename: string;
-    }> = [];
-    for (const id of mediaIds) {
+    const ordered = mediaIds.map((id) => {
       const record = byId.get(id);
       if (!record) {
         throw new AppError(
@@ -299,6 +579,25 @@ export class MediaService {
           403,
         );
       }
+      return record;
+    });
+    return this.readRecordsBytes(ordered, "Uploaded image");
+  }
+
+  private async readRecordsBytes(
+    records: MediaRecord[],
+    label: string,
+  ): Promise<
+    Array<{ id: string; bytes: Buffer; mimeType: string; filename: string }>
+  > {
+    const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
+    const items: Array<{
+      id: string;
+      bytes: Buffer;
+      mimeType: string;
+      filename: string;
+    }> = [];
+    for (const record of records) {
       const absolutePath = path.resolve(uploadRoot, record.storageKey);
       if (!absolutePath.startsWith(`${uploadRoot}${path.sep}`)) {
         throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
@@ -309,7 +608,7 @@ export class MediaService {
       } catch {
         throw new AppError(
           "MEDIA_NOT_FOUND",
-          "Uploaded image file is missing; please re-upload",
+          `${label} file is missing; please re-upload`,
           404,
         );
       }
@@ -413,7 +712,13 @@ export class MediaService {
     return items;
   }
 
-  async discardRejectedPostMedia(mediaIds: string[]): Promise<void> {
+  async discardRejectedPostMedia(
+    mediaIds: string[],
+    moderation?: {
+      moderationState?: UgcModerationState;
+      moderationReason?: string | null;
+    },
+  ): Promise<void> {
     if (mediaIds.length === 0 || !this.repository.findByIds) return;
     const records = await this.repository.findByIds(mediaIds);
     const uploadRoot = path.resolve(this.config.UPLOAD_ROOT);
@@ -424,7 +729,7 @@ export class MediaService {
       }
     }
     if (this.repository.markPrivateDeleted) {
-      await this.repository.markPrivateDeleted(mediaIds, new Date());
+      await this.repository.markPrivateDeleted(mediaIds, new Date(), moderation);
     }
   }
 
@@ -500,6 +805,19 @@ async function encodeWithinBudget(
     throw new Error("Failed to encode image");
   }
   return best;
+}
+
+function presentMediaAsset(record: MediaRecord, apiPublicUrl: string) {
+  const isPrivate = record.visibility !== MediaVisibility.PUBLIC;
+  return {
+    id: record.id,
+    kind: record.kind,
+    url: isPrivate ? null : publicMediaUrl(apiPublicUrl, record.id),
+    mimeType: record.mimeType,
+    width: record.width,
+    height: record.height,
+    createdAt: record.createdAt.toISOString(),
+  };
 }
 
 function publicMediaUrl(apiPublicUrl: string, mediaId: string): string {

@@ -15,10 +15,12 @@ describe("admin UGC review HTTP contract", () => {
   it("lists pending UGC for moderation staff", async () => {
     const harness = createHarness(true);
     vi.mocked(harness.service.listPendingUgc).mockResolvedValue({
-      totals: { posts: 1, comments: 0, bios: 0 },
+      totals: { posts: 1, comments: 0, bios: 0, stories: 0, profilePhotos: 0 },
       posts: [],
       comments: [],
       bios: [],
+      stories: [],
+      profilePhotos: [],
       limit: 50,
       offset: 0,
     });

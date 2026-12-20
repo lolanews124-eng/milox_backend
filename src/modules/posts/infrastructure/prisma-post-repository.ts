@@ -236,6 +236,8 @@ export class PrismaPostRepository implements PostRepository {
           id: data.mediaAssetId,
           ownerUserId: data.authorId,
           kind: expectedMediaKind,
+          visibility: "PUBLIC",
+          moderationState: "APPROVED",
           deletedAt: null,
         },
         select: { id: true },

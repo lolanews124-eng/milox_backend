@@ -104,14 +104,21 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   );
   const bots = createBotsModule(config, database, auth.authenticate);
   const blog = createBlogModule(database);
+  const imageModeration =
+    dependencies.imageModeration ?? createImageModerationClient(config);
   const media = createMediaModule(
     config,
     database,
     auth.authenticate,
     auth.requireVerified,
+    {
+      imageModeration,
+      moderationMode: config.MILOX_MODERATION_MODE,
+      ...(dependencies.moderationWorkerWake
+        ? { onModerationQueued: dependencies.moderationWorkerWake }
+        : {}),
+    },
   );
-  const imageModeration =
-    dependencies.imageModeration ?? createImageModerationClient(config);
   const posts = createPostModule(
     config,
     database,
@@ -153,10 +160,22 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     auth.optionalAuthenticate,
     auth.authenticate,
   );
-  const stories = createStoryModule(config, database, {
-    authenticate: auth.authenticate,
-    requireVerified: auth.requireVerified,
-  });
+  const stories = createStoryModule(
+    config,
+    database,
+    {
+      authenticate: auth.authenticate,
+      requireVerified: auth.requireVerified,
+    },
+    {
+      media: media.service,
+      imageModeration,
+      moderationMode: config.MILOX_MODERATION_MODE,
+      ...(dependencies.moderationWorkerWake
+        ? { onModerationQueued: dependencies.moderationWorkerWake }
+        : {}),
+    },
+  );
   const reels = createReelModule(
     config,
     database,

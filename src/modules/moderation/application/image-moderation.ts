@@ -1,6 +1,10 @@
 import type { AppConfig } from "../../../config/env.js";
 import { MiloxModerationClient } from "../infrastructure/milox-moderation-client.js";
 
+export const POST_IMAGE_MODERATION_EVENT = "post.moderate_images";
+export const STORY_IMAGE_MODERATION_EVENT = "story.moderate_image";
+export const MEDIA_IMAGE_MODERATION_EVENT = "media.moderate_image";
+
 export type ImageModerationDecision =
   | "APPROVED"
   | "REJECTED"

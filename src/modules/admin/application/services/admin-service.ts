@@ -2528,7 +2528,7 @@ export class AdminService {
   resolveUgcReview(
     actorUserId: string,
     input: {
-      resourceType: "post" | "comment" | "bio";
+      resourceType: "post" | "comment" | "bio" | "story" | "profile_photo";
       resourceId: string;
       action: "approve" | "reject" | "remove";
     },

@@ -628,11 +628,14 @@ model MediaAsset {
   byteSize       Int
   width          Int?
   height         Int?
-  blurHash       String?         @db.VarChar(64)
-  checksumSha256 String?         @db.VarChar(64)
-  deletedAt      DateTime?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  blurHash         String?            @db.VarChar(64)
+  checksumSha256   String?            @db.VarChar(64)
+  moderationState  UgcModerationState @default(APPROVED)
+  moderationReason String?            @db.VarChar(500)
+  moderatedAt      DateTime?
+  deletedAt        DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
 
   owner              User?       @relation("MediaOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
   usedAsProfilePhoto User?       @relation("UserProfilePhoto")
@@ -644,6 +647,7 @@ model MediaAsset {
   reelPoster         Reel?  @relation("ReelPoster")
 
   @@index([ownerUserId, kind])
+  @@index([moderationState, createdAt])
   @@index([deletedAt])
   @@map("media_assets")
 }
@@ -653,13 +657,17 @@ model MediaAsset {
 // -----------------------------------------------------------------------------
 
 model Story {
-  id           String    @id @default(uuid()) @db.Uuid
-  authorId     String    @db.Uuid
-  mediaAssetId String    @db.Uuid
-  caption      String?   @db.VarChar(200)
-  expiresAt    DateTime
-  deletedAt    DateTime?
-  createdAt    DateTime  @default(now())
+  id               String             @id @default(uuid()) @db.Uuid
+  authorId         String             @db.Uuid
+  mediaAssetId     String             @db.Uuid
+  caption          String?            @db.VarChar(200)
+  isHidden         Boolean            @default(false)
+  moderationState  UgcModerationState @default(APPROVED)
+  moderationReason String?            @db.VarChar(500)
+  moderatedAt      DateTime?
+  expiresAt        DateTime
+  deletedAt        DateTime?
+  createdAt        DateTime           @default(now())
 
   author     User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
   mediaAsset MediaAsset  @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
@@ -668,6 +676,7 @@ model Story {
 
   @@index([authorId, createdAt])
   @@index([expiresAt, deletedAt])
+  @@index([moderationState, expiresAt, deletedAt])
   @@map("stories")
 }
 

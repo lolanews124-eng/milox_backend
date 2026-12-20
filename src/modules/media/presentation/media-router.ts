@@ -41,6 +41,11 @@ export function createMediaRouter(
   requireVerified: RequestHandler,
 ): Router {
   const router = Router();
+  router.get(
+    "/:mediaId/moderation-status",
+    authenticate,
+    asyncHandler(controller.moderationStatus),
+  );
   router.get("/:mediaId", asyncHandler(controller.getPublic));
   router.post(
     "/",

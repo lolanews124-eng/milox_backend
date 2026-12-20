@@ -532,7 +532,14 @@ async function validateMedia(
 ): Promise<void> {
   if (mediaId === undefined || mediaId === null) return;
   const media = await transaction.mediaAsset.findFirst({
-    where: { id: mediaId, ownerUserId: userId, kind, deletedAt: null },
+    where: {
+      id: mediaId,
+      ownerUserId: userId,
+      kind,
+      deletedAt: null,
+      visibility: "PUBLIC",
+      moderationState: "APPROVED",
+    },
     select: { id: true },
   });
   if (!media) throw new InvalidProfileReferenceError(field);

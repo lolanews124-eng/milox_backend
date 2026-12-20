@@ -1,4 +1,10 @@
-import { MediaKind, type PrismaClient } from "@prisma/client";
+import {
+  MediaKind,
+  OutboxStatus,
+  UgcModerationState,
+  type Prisma,
+  type PrismaClient,
+} from "@prisma/client";
 
 import type {
   CreateMediaData,
@@ -9,10 +15,33 @@ import type {
 export class PrismaMediaRepository implements MediaRepository {
   constructor(private readonly database: PrismaClient) {}
 
-  create(data: CreateMediaData): Promise<MediaRecord> {
-    return this.database.mediaAsset.create({
-      data,
-      select: mediaSelect,
+  async create(data: CreateMediaData): Promise<MediaRecord> {
+    const { moderationOutbox, ...assetData } = data;
+    if (!moderationOutbox) {
+      return this.database.mediaAsset.create({
+        data: assetData,
+        select: mediaSelect,
+      });
+    }
+
+    return this.database.$transaction(async (transaction) => {
+      const created = await transaction.mediaAsset.create({
+        data: assetData,
+        select: mediaSelect,
+      });
+      await transaction.outboxEvent.create({
+        data: {
+          eventType: moderationOutbox.eventType,
+          aggregateType: "media",
+          aggregateId: created.id,
+          payload: {
+            ...moderationOutbox.payload,
+            mediaId: created.id,
+          } satisfies Prisma.InputJsonObject,
+          status: OutboxStatus.PENDING,
+        },
+      });
+      return created;
     });
   }
 
@@ -21,6 +50,7 @@ export class PrismaMediaRepository implements MediaRepository {
       where: {
         id: mediaId,
         visibility: "PUBLIC",
+        moderationState: UgcModerationState.APPROVED,
         deletedAt: null,
       },
       select: mediaSelect,
@@ -33,6 +63,16 @@ export class PrismaMediaRepository implements MediaRepository {
   ): Promise<MediaRecord | null> {
     return this.database.mediaAsset.findFirst({
       where: { id: mediaId, ownerUserId, deletedAt: null },
+      select: mediaSelect,
+    });
+  }
+
+  findModerationStatus(
+    mediaId: string,
+    ownerUserId: string,
+  ): Promise<MediaRecord | null> {
+    return this.database.mediaAsset.findFirst({
+      where: { id: mediaId, ownerUserId },
       select: mediaSelect,
     });
   }
@@ -53,6 +93,25 @@ export class PrismaMediaRepository implements MediaRepository {
     });
   }
 
+  findOwnedUnattachedStoryImages(
+    mediaIds: string[],
+    ownerUserId: string,
+  ): Promise<MediaRecord[]> {
+    return this.database.mediaAsset.findMany({
+      where: {
+        id: { in: mediaIds },
+        ownerUserId,
+        kind: { in: [MediaKind.STORY_IMAGE, MediaKind.POST_IMAGE] },
+        deletedAt: null,
+        postMedia: { none: {} },
+        stories: { none: {} },
+        usedAsProfilePhoto: null,
+        usedAsCoverPhoto: null,
+      },
+      select: mediaSelect,
+    });
+  }
+
   findByIds(mediaIds: string[]): Promise<MediaRecord[]> {
     return this.database.mediaAsset.findMany({
       where: { id: { in: mediaIds }, deletedAt: null },
@@ -63,18 +122,40 @@ export class PrismaMediaRepository implements MediaRepository {
   async markPublic(mediaId: string, storageKey: string): Promise<void> {
     await this.database.mediaAsset.update({
       where: { id: mediaId },
-      data: { visibility: "PUBLIC", storageKey },
+      data: {
+        visibility: "PUBLIC",
+        storageKey,
+        moderationState: UgcModerationState.APPROVED,
+        moderationReason: null,
+        moderatedAt: new Date(),
+      },
     });
   }
 
   async markPrivateDeleted(
     mediaIds: string[],
     deletedAt: Date,
+    moderation?: {
+      moderationState?: UgcModerationState;
+      moderationReason?: string | null;
+    },
   ): Promise<void> {
     if (mediaIds.length === 0) return;
     await this.database.mediaAsset.updateMany({
       where: { id: { in: mediaIds } },
-      data: { visibility: "PRIVATE", deletedAt },
+      data: {
+        visibility: "PRIVATE",
+        deletedAt,
+        ...(moderation?.moderationState
+          ? {
+              moderationState: moderation.moderationState,
+              moderatedAt: deletedAt,
+            }
+          : {}),
+        ...(moderation?.moderationReason !== undefined
+          ? { moderationReason: moderation.moderationReason }
+          : {}),
+      },
     });
   }
 
@@ -94,5 +175,8 @@ const mediaSelect = {
   width: true,
   height: true,
   checksumSha256: true,
+  moderationState: true,
+  moderationReason: true,
+  deletedAt: true,
   createdAt: true,
 } as const;

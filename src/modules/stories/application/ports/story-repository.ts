@@ -1,3 +1,5 @@
+import type { UgcModerationState } from "@prisma/client";
+
 import type { PostAuthorViewRecord } from "../../../posts/application/post-view.js";
 
 export interface StoryMediaRecord {
@@ -18,6 +20,15 @@ export interface StoryRecord {
   _count: { views: number };
 }
 
+export interface StoryModerationStatusRecord {
+  id: string;
+  moderationState: UgcModerationState;
+  isHidden: boolean;
+  moderationReason: string | null;
+  deletedAt: Date | null;
+  story?: StoryRecord | null;
+}
+
 export interface StoryRepository {
   findOwnedMedia(
     mediaId: string,
@@ -29,12 +40,23 @@ export interface StoryRepository {
     mediaAssetId: string;
     caption: string | null;
     expiresAt: Date;
+    isHidden?: boolean;
+    moderationState?: UgcModerationState;
+    moderationReason?: string | null;
+    moderationOutbox?: {
+      eventType: string;
+      payload: Record<string, unknown>;
+    };
   }): Promise<StoryRecord>;
   listActive(viewerId: string): Promise<StoryRecord[]>;
   findActiveById(
     storyId: string,
     viewerId: string,
   ): Promise<StoryRecord | null>;
+  findModerationStatus?(
+    storyId: string,
+    authorId: string,
+  ): Promise<StoryModerationStatusRecord | null>;
   upsertView(storyId: string, viewerId: string): Promise<void>;
   softDelete(storyId: string, authorId: string): Promise<boolean>;
 }

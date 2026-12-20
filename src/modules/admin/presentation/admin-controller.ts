@@ -375,7 +375,9 @@ export class AdminController {
     if (
       body.resourceType !== "post" &&
       body.resourceType !== "comment" &&
-      body.resourceType !== "bio"
+      body.resourceType !== "bio" &&
+      body.resourceType !== "story" &&
+      body.resourceType !== "profile_photo"
     ) {
       throw new AppError("VALIDATION_ERROR", "Invalid resourceType", 400);
     }
