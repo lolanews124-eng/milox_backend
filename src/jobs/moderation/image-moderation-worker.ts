@@ -25,11 +25,11 @@ export {
   STORY_IMAGE_MODERATION_EVENT,
 };
 
-const ALL_MODERATION_EVENTS = [
+const INTERACTIVE_UGC_MODERATION_EVENTS = [
   POST_IMAGE_MODERATION_EVENT,
   STORY_IMAGE_MODERATION_EVENT,
-  MEDIA_IMAGE_MODERATION_EVENT,
 ];
+const BACKGROUND_MEDIA_MODERATION_EVENTS = [MEDIA_IMAGE_MODERATION_EVENT];
 const IDLE_CAP_MS = 10_000;
 const MAX_ATTEMPTS = 5;
 
@@ -79,7 +79,14 @@ export class ImageModerationWorker {
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
-    await this.recoverStaleEvents();
+    try {
+      await this.recoverStaleEvents();
+    } catch (error: unknown) {
+      console.warn(
+        "Image moderation outbox stale recovery deferred",
+        error instanceof Error ? error.message : error,
+      );
+    }
     this.recoveryTimer = setInterval(() => {
       void this.recoverStaleEvents().catch((error: unknown) => {
         console.warn(
@@ -107,7 +114,12 @@ export class ImageModerationWorker {
       return;
     }
     if (!this.started) {
-      void this.tick();
+      void this.tick().catch((error: unknown) => {
+        console.warn(
+          "Image moderation worker wake deferred",
+          error instanceof Error ? error.message : error,
+        );
+      });
       return;
     }
     this.arm(0);
@@ -129,10 +141,16 @@ export class ImageModerationWorker {
         for (let index = 0; index < 50; index += 1) {
           let event: OutboxEvent | null;
           try {
-            event = await claimNextOutboxEvent(
-              this.database,
-              ALL_MODERATION_EVENTS,
-            );
+            // Prioritize posts and stories over older media-only backfill events.
+            event =
+              (await claimNextOutboxEvent(
+                this.database,
+                INTERACTIVE_UGC_MODERATION_EVENTS,
+              )) ??
+              (await claimNextOutboxEvent(
+                this.database,
+                BACKGROUND_MEDIA_MODERATION_EVENTS,
+              ));
           } catch (error) {
             console.warn(
               "Image moderation outbox claim deferred",
@@ -164,7 +182,14 @@ export class ImageModerationWorker {
       this.pendingWake = false;
       const pollMs = this.config.MILOX_MODERATION_POLL_MS || 2_000;
       if (!this.started) {
-        if (wakeNow && !deferred) void this.tick();
+        if (wakeNow && !deferred) {
+          void this.tick().catch((error: unknown) => {
+            console.warn(
+              "Image moderation worker tick deferred",
+              error instanceof Error ? error.message : error,
+            );
+          });
+        }
       } else if (!deferred && wakeNow) {
         this.emptyStreak = 0;
         this.arm(0);
@@ -498,7 +523,12 @@ export class ImageModerationWorker {
     await this.database.outboxEvent.updateMany({
       where: {
         status: OutboxStatus.PROCESSING,
-        eventType: { in: ALL_MODERATION_EVENTS },
+        eventType: {
+          in: [
+            ...INTERACTIVE_UGC_MODERATION_EVENTS,
+            ...BACKGROUND_MEDIA_MODERATION_EVENTS,
+          ],
+        },
         updatedAt: { lt: staleBefore },
       },
       data: {
@@ -512,7 +542,12 @@ export class ImageModerationWorker {
     if (this.timer) clearTimeout(this.timer);
     if (!this.started) return;
     this.timer = setTimeout(() => {
-      void this.tick();
+      void this.tick().catch((error: unknown) => {
+        console.warn(
+          "Image moderation worker tick deferred",
+          error instanceof Error ? error.message : error,
+        );
+      });
     }, delayMs);
     this.timer.unref();
   }

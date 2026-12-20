@@ -1,7 +1,6 @@
 import {
   EmailJobStatus,
   EmailJobType,
-  Prisma,
   type EmailJob,
   type PrismaClient,
 } from "@prisma/client";
@@ -67,12 +66,29 @@ export class EmailWorker {
 
   async start(): Promise<void> {
     if (this.timer) return;
-    await this.recoverStaleJobs();
+    try {
+      await this.recoverStaleJobs();
+    } catch (error: unknown) {
+      console.warn(
+        "Email worker stale recovery deferred:",
+        error instanceof Error ? error.message : error,
+      );
+    }
     this.timer = setInterval(() => {
-      void this.tick();
+      void this.tick().catch((error: unknown) => {
+        console.warn(
+          "Email worker tick deferred:",
+          error instanceof Error ? error.message : error,
+        );
+      });
     }, this.config.EMAIL_WORKER_POLL_MS);
     this.timer.unref();
-    void this.tick();
+    void this.tick().catch((error: unknown) => {
+      console.warn(
+        "Email worker tick deferred:",
+        error instanceof Error ? error.message : error,
+      );
+    });
   }
 
   stop(): void {
@@ -135,6 +151,11 @@ export class EmailWorker {
           await this.failOrRetry(job, error);
         }
       }
+    } catch (error: unknown) {
+      console.warn(
+        "Email worker tick deferred:",
+        error instanceof Error ? error.message : error,
+      );
     } finally {
       this.running = false;
     }
@@ -153,32 +174,38 @@ export class EmailWorker {
     return this.cachedRuntime;
   }
 
-  private claimNextJob(): Promise<EmailJob | null> {
-    return this.database.$transaction(
-      async (transaction) => {
-        const job = await transaction.emailJob.findFirst({
-          where: {
-            status: EmailJobStatus.PENDING,
-            availableAt: { lte: new Date() },
-          },
-          orderBy: { createdAt: "asc" },
-        });
-        if (!job) return null;
-
-        const claimed = await transaction.emailJob.updateMany({
-          where: { id: job.id, status: EmailJobStatus.PENDING },
-          data: {
-            status: EmailJobStatus.PROCESSING,
-            lockedAt: new Date(),
-            attempts: { increment: 1 },
-          },
-        });
-        if (claimed.count !== 1) return null;
-
-        return transaction.emailJob.findUnique({ where: { id: job.id } });
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-    );
+  private async claimNextJob(): Promise<EmailJob | null> {
+    const rows = await this.database.$queryRaw<EmailJob[]>`
+      UPDATE "email_jobs" AS j
+      SET
+        status = 'PROCESSING'::"EmailJobStatus",
+        "lockedAt" = NOW(),
+        attempts = j.attempts + 1,
+        "updatedAt" = NOW()
+      WHERE j.id = (
+        SELECT e.id
+        FROM "email_jobs" AS e
+        WHERE e.status = 'PENDING'::"EmailJobStatus"
+          AND e."availableAt" <= NOW()
+        ORDER BY e."createdAt" ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      )
+      RETURNING
+        j.id,
+        j.type,
+        j."toEmail",
+        j.payload,
+        j.status,
+        j.attempts,
+        j."availableAt",
+        j."lockedAt",
+        j."sentAt",
+        j."lastError",
+        j."createdAt",
+        j."updatedAt"
+    `;
+    return rows[0] ?? null;
   }
 
   private async failOrRetry(job: EmailJob, error: unknown): Promise<void> {

@@ -3,6 +3,7 @@ import multer, { MulterError } from "multer";
 
 import { AppError } from "../../../shared/errors/app-error.js";
 import { asyncHandler } from "../../../shared/http/async-handler.js";
+import { isClientDisconnectError } from "../../../shared/http/send-file.js";
 import type { MediaController } from "./media-controller.js";
 
 const upload = multer({
@@ -29,6 +30,12 @@ const imageUpload: RequestHandler = (
           tooLarge ? 413 : 400,
         ),
       );
+      return;
+    }
+    if (error && (request.destroyed || isClientDisconnectError(error))) {
+      if (!response.headersSent && !response.writableEnded && !response.destroyed) {
+        response.status(499).end();
+      }
       return;
     }
     next(error);

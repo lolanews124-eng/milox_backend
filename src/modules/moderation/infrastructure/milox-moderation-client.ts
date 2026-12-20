@@ -53,6 +53,10 @@ export class MiloxModerationClient implements ImageModerationClient {
     form.append("policy", this.policy);
 
     let response: Response;
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
+    const signal = input.signal
+      ? AbortSignal.any([timeoutSignal, input.signal])
+      : timeoutSignal;
     try {
       response = await fetch(this.endpointUrl, {
         method: "POST",
@@ -61,7 +65,7 @@ export class MiloxModerationClient implements ImageModerationClient {
           ...(input.requestId ? { "X-Request-ID": input.requestId } : {}),
         },
         body: form,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal,
       });
     } catch {
       throw new ModerationUnavailableError(

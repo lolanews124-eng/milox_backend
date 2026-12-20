@@ -248,7 +248,9 @@ export class ChatController {
     response.set("Cache-Control", "private, max-age=3600");
     if (media.checksum) response.set("ETag", `"${media.checksum}"`);
     const error = await sendDownload(response, media.absolutePath);
-    if (error) throw error;
+    if (error && !response.headersSent && !response.writableEnded && !response.destroyed) {
+      throw error;
+    }
   };
 }
 

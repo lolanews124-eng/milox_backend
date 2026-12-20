@@ -27,6 +27,8 @@ import { createInterestModule } from "./modules/interests/index.js";
 import { createMediaModule } from "./modules/media/index.js";
 import { createModerationModule } from "./modules/moderation/index.js";
 import {
+  type ModerationGate,
+  createGatedImageModerationClient,
   createImageModerationClient,
   type ImageModerationClient,
 } from "./modules/moderation/application/image-moderation.js";
@@ -59,6 +61,7 @@ export interface AppDependencies {
   officialChat?: OfficialChatService;
   calls?: CallService;
   imageModeration?: ImageModerationClient;
+  moderationGate?: ModerationGate;
   moderationWorkerWake?: () => void;
   onEmailSettingsUpdated?: () => void;
 }
@@ -104,8 +107,15 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   );
   const bots = createBotsModule(config, database, auth.authenticate);
   const blog = createBlogModule(database);
-  const imageModeration =
+  const rawImageModeration =
     dependencies.imageModeration ?? createImageModerationClient(config);
+  const imageModeration = dependencies.moderationGate
+    ? createGatedImageModerationClient(
+        rawImageModeration,
+        dependencies.moderationGate,
+        "high",
+      )
+    : rawImageModeration;
   const media = createMediaModule(
     config,
     database,
@@ -114,6 +124,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     {
       imageModeration,
       moderationMode: config.MILOX_MODERATION_MODE,
+      profileModerationMode: config.MILOX_PROFILE_MODERATION_MODE,
       ...(dependencies.moderationWorkerWake
         ? { onModerationQueued: dependencies.moderationWorkerWake }
         : {}),

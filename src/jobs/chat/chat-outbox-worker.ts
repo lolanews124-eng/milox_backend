@@ -89,7 +89,7 @@ export class ChatOutboxWorker {
       return;
     }
     if (!this.started) {
-      void this.tick();
+      void this.tick().catch(() => undefined);
       return;
     }
     this.arm(0);
@@ -145,7 +145,7 @@ export class ChatOutboxWorker {
       const wakeNow = this.pendingWake;
       this.pendingWake = false;
       if (!this.started) {
-        if (wakeNow && !deferred) void this.tick();
+        if (wakeNow && !deferred) void this.tick().catch(() => undefined);
       } else if (!deferred && (wakeNow || batchFull)) {
         this.emptyStreak = 0;
         this.arm(0);
@@ -169,7 +169,7 @@ export class ChatOutboxWorker {
     if (!this.started) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      void this.tick();
+      void this.tick().catch(() => undefined);
     }, delayMs);
     this.timer.unref();
   }

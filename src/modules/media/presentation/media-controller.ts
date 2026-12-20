@@ -30,7 +30,7 @@ export class MediaController {
     response.setHeader("X-Robots-Tag", "index, max-image-preview:large");
     if (media.checksum) response.setHeader("ETag", `"${media.checksum}"`);
     const error = await sendDownload(response, media.absolutePath);
-    if (error) {
+    if (error && !response.headersSent && !response.writableEnded && !response.destroyed) {
       throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
     }
   };
@@ -66,23 +66,38 @@ export class MediaController {
     const { kind } = mediaUploadSchema.parse(request.body as unknown);
 
     if (kind === MediaKind.PROFILE_PHOTO || kind === MediaKind.COVER_PHOTO) {
-      const result = await this.media.uploadModeratedProfileImage(
-        request.auth.userId,
-        kind,
-        request.file.buffer,
-        request.requestId,
-      );
-      response.status(201).json({
-        success: true,
-        data: result.asset,
-        meta: {
-          requestId: request.requestId,
-          moderationStatus: result.moderationStatus,
-          ...(result.moderationQueued ? { moderationQueued: true } : {}),
-          ...(result.warning ? { warning: result.warning } : {}),
-        },
-      });
-      return;
+      const abortController = new AbortController();
+      const onClose = () => {
+        if (!response.writableFinished) {
+          abortController.abort();
+        }
+      };
+      response.once("close", onClose);
+      try {
+        const result = await this.media.uploadModeratedProfileImage(
+          request.auth.userId,
+          kind,
+          request.file.buffer,
+          request.requestId,
+          abortController.signal,
+        );
+        if (response.destroyed || response.writableEnded) {
+          return;
+        }
+        response.status(201).json({
+          success: true,
+          data: result.asset,
+          meta: {
+            requestId: request.requestId,
+            moderationStatus: result.moderationStatus,
+            ...(result.moderationQueued ? { moderationQueued: true } : {}),
+            ...(result.warning ? { warning: result.warning } : {}),
+          },
+        });
+        return;
+      } finally {
+        response.off("close", onClose);
+      }
     }
 
     const asset = await this.media.uploadImage(

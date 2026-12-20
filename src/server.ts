@@ -30,7 +30,11 @@ import { FollowService } from "./modules/follows/application/services/follow-ser
 import { PrismaFollowRepository } from "./modules/follows/infrastructure/prisma-follow-repository.js";
 import { MediaService } from "./modules/media/application/services/media-service.js";
 import { PrismaMediaRepository } from "./modules/media/infrastructure/prisma-media-repository.js";
-import { createImageModerationClient } from "./modules/moderation/application/image-moderation.js";
+import {
+  ModerationGate,
+  createGatedImageModerationClient,
+  createImageModerationClient,
+} from "./modules/moderation/application/image-moderation.js";
 import { createOfficialChatModule } from "./modules/official-chat/index.js";
 import { PostService } from "./modules/posts/application/services/post-service.js";
 import { PrismaPostRepository } from "./modules/posts/infrastructure/prisma-post-repository.js";
@@ -89,11 +93,16 @@ async function bootstrap(): Promise<void> {
   const officialChat = await createOfficialChatModule(prisma, {
     wakeOutbox: () => chatOutboxHooks.wakeAll(),
   });
+  const moderationGate = new ModerationGate();
   const imageModerationClient = createImageModerationClient(config);
   imageModerationWorker = new ImageModerationWorker(
     prisma,
     new MediaService(new PrismaMediaRepository(prisma), config),
-    imageModerationClient,
+    createGatedImageModerationClient(
+      imageModerationClient,
+      moderationGate,
+      "background",
+    ),
     config,
   );
   chatOutboxHooks.wakeModeration = () => imageModerationWorker.wake();
@@ -104,6 +113,7 @@ async function bootstrap(): Promise<void> {
     officialChat: officialChat.service,
     calls: callService,
     imageModeration: imageModerationClient,
+    moderationGate,
     moderationWorkerWake: () => chatOutboxHooks.wakeModeration(),
     onEmailSettingsUpdated: () => emailWorker.invalidateCache(),
   });

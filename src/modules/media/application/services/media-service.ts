@@ -48,6 +48,7 @@ const EDGE_FALLBACK_FACTORS = [1, 0.85, 0.72, 0.6] as const;
 export interface MediaServiceDependencies {
   imageModeration?: ImageModerationClient;
   moderationMode?: "async" | "sync";
+  profileModerationMode?: "async" | "sync";
   onModerationQueued?: () => void;
 }
 
@@ -69,6 +70,7 @@ export interface ModeratedMediaUploadResult {
 export class MediaService {
   private readonly imageModeration: ImageModerationClient | undefined;
   private readonly moderationMode: "async" | "sync";
+  private readonly profileModerationMode: "async" | "sync";
   private readonly onModerationQueued: (() => void) | undefined;
   private syncModerationChain: Promise<unknown> = Promise.resolve();
 
@@ -82,6 +84,11 @@ export class MediaService {
       dependencies.moderationMode ??
       config.MILOX_MODERATION_MODE ??
       "async";
+    this.profileModerationMode =
+      dependencies.profileModerationMode ??
+      dependencies.moderationMode ??
+      config.MILOX_PROFILE_MODERATION_MODE ??
+      "sync";
     this.onModerationQueued = dependencies.onModerationQueued;
   }
 
@@ -171,11 +178,12 @@ export class MediaService {
     kind: typeof MediaKind.PROFILE_PHOTO | typeof MediaKind.COVER_PHOTO,
     input: Buffer,
     requestId?: string,
+    signal?: AbortSignal,
   ): Promise<ModeratedMediaUploadResult> {
     const moderator =
       this.imageModeration ?? new FailClosedImageModerationClient();
     if (
-      this.moderationMode === "async" &&
+      this.profileModerationMode === "async" &&
       moderator instanceof FailClosedImageModerationClient
     ) {
       throw new AppError(
@@ -185,7 +193,7 @@ export class MediaService {
       );
     }
 
-    if (this.moderationMode === "async") {
+    if (this.profileModerationMode === "async") {
       const asset = await this.uploadImage(ownerUserId, kind, input, {
         visibility: MediaVisibility.PRIVATE,
         moderationState: "PENDING",
@@ -214,15 +222,22 @@ export class MediaService {
     const directory = kindDirectory(kind);
     let verdict;
     try {
-      verdict = await this.runSerializedSync(() =>
-        moderator.moderateImage({
+      verdict = await this.runSerializedSync(() => {
+        if (signal?.aborted) {
+          throw new Error("Upload aborted by client");
+        }
+        return moderator.moderateImage({
           bytes: encoded.data,
           mimeType: "image/webp",
           filename: `${id}.webp`,
           requestId,
-        }),
-      );
+          signal,
+        });
+      });
     } catch {
+      if (signal?.aborted) {
+        throw new AppError("REQUEST_ABORTED", "Upload aborted by client", 499);
+      }
       throw new AppError(
         "MODERATION_UNAVAILABLE",
         "Moderation is temporarily unavailable. Please retry.",
@@ -362,7 +377,7 @@ export class MediaService {
     try {
       const image = sharp(input, {
         limitInputPixels: 40_000_000,
-        failOn: "warning",
+        failOn: "error",
       });
       const metadata = await image.metadata();
       if (

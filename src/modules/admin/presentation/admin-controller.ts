@@ -1395,7 +1395,7 @@ export class AdminController {
       response.setHeader("ETag", `"${media.checksumSha256}"`);
     }
     const error = await sendDownload(response, absolutePath);
-    if (error) {
+    if (error && !response.headersSent && !response.writableEnded && !response.destroyed) {
       throw new AppError("ADMIN_MEDIA_NOT_FOUND", "Media not found", 404);
     }
   };
