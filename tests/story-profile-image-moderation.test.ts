@@ -584,4 +584,171 @@ describe("ImageModerationWorker handles stories and profile media sequentially",
       media.resolvePublicMedia(profileAsset.id),
     ).rejects.toMatchObject({ statusCode: 404 });
   });
+
+  it("does not publish a story that expired while pending and auto-applies approved profile photo", async () => {
+    const uploadRoot = await mkdtemp(path.join(os.tmpdir(), "milox-worker-async-"));
+    temporaryDirectories.push(uploadRoot);
+    const config = {
+      ...baseConfig,
+      UPLOAD_ROOT: uploadRoot,
+      MILOX_MODERATION_POLL_MS: 50,
+    } as AppConfig;
+    const store = createInMemoryMedia();
+    const media = new MediaService(store.repository, config);
+
+    const expiredStoryAsset = (await media.uploadImage(
+      authorId,
+      "STORY_IMAGE",
+      await makePng("#22c55e"),
+      {
+        visibility: MediaVisibility.PRIVATE,
+        moderationState: "PENDING",
+        moderationReason: "image:moderation_queued",
+      },
+    )) as { id: string };
+    const approvedAvatarAsset = (await media.uploadImage(
+      authorId,
+      "PROFILE_PHOTO",
+      await makePng("#0ea5e9"),
+      {
+        visibility: MediaVisibility.PRIVATE,
+        moderationState: "PENDING",
+        moderationReason: "image:moderation_queued",
+      },
+    )) as { id: string };
+
+    const expiredStoryId = "44444444-4444-4444-8444-444444444444";
+    const storiesMap = new Map<
+      string,
+      {
+        id: string;
+        expiresAt: Date;
+        moderationState: UgcModerationState;
+        isHidden: boolean;
+        deletedAt: Date | null;
+        moderationReason: string | null;
+      }
+    >([
+      [
+        expiredStoryId,
+        {
+          id: expiredStoryId,
+          expiresAt: new Date(Date.now() - 60_000),
+          moderationState: UgcModerationState.PENDING,
+          isHidden: true,
+          deletedAt: null,
+          moderationReason: "image:moderation_queued",
+        },
+      ],
+    ]);
+
+    const userRow = {
+      id: authorId,
+      profilePhotoMediaId: null as string | null,
+      coverPhotoMediaId: null as string | null,
+      profilePhoto: null as { id: string; createdAt: Date } | null,
+      coverPhoto: null as { id: string; createdAt: Date } | null,
+    };
+    const notifications: unknown[] = [];
+
+    const events: OutboxEvent[] = [
+      {
+        id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+        eventType: STORY_IMAGE_MODERATION_EVENT,
+        aggregateType: "story",
+        aggregateId: expiredStoryId,
+        payload: { storyId: expiredStoryId, authorId, mediaId: expiredStoryAsset.id },
+        status: OutboxStatus.PENDING,
+        attempts: 0,
+        availableAt: new Date(),
+        processedAt: null,
+        lastError: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2",
+        eventType: MEDIA_IMAGE_MODERATION_EVENT,
+        aggregateType: "media",
+        aggregateId: approvedAvatarAsset.id,
+        payload: {
+          mediaId: approvedAvatarAsset.id,
+          ownerUserId: authorId,
+          kind: "PROFILE_PHOTO",
+        },
+        status: OutboxStatus.PENDING,
+        attempts: 0,
+        availableAt: new Date(),
+        processedAt: null,
+        lastError: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ];
+
+    const dbMock = {
+      $queryRaw: vi.fn(async () => {
+        const next = events.find((e) => e.status === OutboxStatus.PENDING);
+        if (!next) return [];
+        next.status = OutboxStatus.PROCESSING;
+        next.attempts += 1;
+        return [next];
+      }),
+      story: {
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) => storiesMap.get(where.id) ?? null),
+        updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const s = storiesMap.get(where.id);
+          if (!s) return { count: 0 };
+          Object.assign(s, data);
+          return { count: 1 };
+        }),
+      },
+      mediaAsset: {
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) => store.rows.get(where.id) ?? null),
+        updateMany: vi.fn(),
+      },
+      user: {
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) => (where.id === authorId ? userRow : null)),
+        update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          Object.assign(userRow, data);
+          return userRow;
+        }),
+      },
+      notification: {
+        create: vi.fn(async ({ data }: { data: unknown }) => {
+          notifications.push(data);
+          return data;
+        }),
+      },
+      outboxEvent: {
+        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const e = events.find((x) => x.id === where.id);
+          if (e) Object.assign(e, data);
+          return e;
+        }),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+    } as unknown as PrismaClient;
+
+    const moderateImage: ImageModerationClient["moderateImage"] = vi.fn().mockResolvedValue({
+      decision: "APPROVED",
+      confidence: 0.99,
+      nsfwScore: 0.01,
+    });
+
+    const worker = new ImageModerationWorker(dbMock, media, { moderateImage }, config);
+    await worker.tick();
+
+    // Expired story must never become public or approved; media stays discarded.
+    expect(storiesMap.get(expiredStoryId)?.isHidden).toBe(true);
+    expect(storiesMap.get(expiredStoryId)?.moderationReason).toBe("story:expired_while_pending");
+    await expect(media.resolvePublicMedia(expiredStoryAsset.id)).rejects.toMatchObject({ statusCode: 404 });
+
+    // Background profile photo approval auto-attaches user.profilePhotoMediaId and notifies owner.
+    expect(userRow.profilePhotoMediaId).toBe(approvedAvatarAsset.id);
+    await expect(media.resolvePublicMedia(approvedAvatarAsset.id)).resolves.toMatchObject({
+      mimeType: "image/webp",
+    });
+    expect(notifications.length).toBe(1);
+  });
 });

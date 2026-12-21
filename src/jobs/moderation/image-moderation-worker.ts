@@ -1,8 +1,12 @@
 import {
+  MediaKind,
   MediaVisibility,
   OutboxStatus,
+  PostKind,
   UgcModerationState,
+  UserStatus,
   type OutboxEvent,
+  type Prisma,
   type PrismaClient,
 } from "@prisma/client";
 import { z } from "zod";
@@ -229,9 +233,10 @@ export class ImageModerationWorker {
     if (!post) return;
     // Respect admin override if already resolved manually while in queue.
     if (
-      post.moderationState !== UgcModerationState.PENDING &&
-      post.moderationReason !== "image:moderation_queued" &&
-      post.moderationReason !== "image:moderation_unavailable"
+      !isQueuedOrUnavailablePending(
+        post.moderationState,
+        post.moderationReason,
+      )
     ) {
       return;
     }
@@ -271,6 +276,16 @@ export class ImageModerationWorker {
           moderationState: UgcModerationState.REJECTED,
           moderationReason: `image:rejected(score=${verdict.nsfwScore.toFixed(2)})`,
         });
+        await this.recordModerationNotification({
+          sourceEventId: event.id,
+          recipientId: payload.authorId,
+          code: "MODERATION_REJECTED",
+          targetType: "post",
+          targetId: payload.postId,
+          title: "Post image not approved",
+          message:
+            "Your post image violated content guidelines and could not be published.",
+        });
         return;
       }
 
@@ -287,7 +302,11 @@ export class ImageModerationWorker {
         .join("; ")
         .slice(0, 500);
       await this.database.post.updateMany({
-        where: { id: payload.postId, deletedAt: null },
+        where: {
+          id: payload.postId,
+          deletedAt: null,
+          moderationState: UgcModerationState.PENDING,
+        },
         data: {
           moderationState: UgcModerationState.PENDING,
           isHidden: true,
@@ -295,11 +314,36 @@ export class ImageModerationWorker {
           moderationReason: combinedReason || "image:manual_review",
         },
       });
+      await this.recordModerationNotification({
+        sourceEventId: event.id,
+        recipientId: payload.authorId,
+        code: "MODERATION_MANUAL_REVIEW",
+        targetType: "post",
+        targetId: payload.postId,
+        title: "Post under review",
+        message:
+          "Your post was submitted for admin review and remains private until approved.",
+      });
+      return;
+    }
+
+    // Re-check post state right after inference so admin actions mid-flight are never overwritten.
+    const currentPost = await this.database.post.findFirst({
+      where: { id: payload.postId, deletedAt: null },
+      select: { moderationState: true, moderationReason: true },
+    });
+    if (
+      !currentPost ||
+      !isQueuedOrUnavailablePending(
+        currentPost.moderationState,
+        currentPost.moderationReason,
+      )
+    ) {
       return;
     }
 
     await this.media.promotePostMediaToPublic(payload.mediaIds);
-    await this.database.post.updateMany({
+    const updated = await this.database.post.updateMany({
       where: {
         id: payload.postId,
         deletedAt: null,
@@ -312,6 +356,10 @@ export class ImageModerationWorker {
         moderationReason: null,
       },
     });
+    if (updated.count === 0) {
+      // Admin rejected or removed the post right before promotion completed; roll back public visibility.
+      await this.media.discardRejectedPostMedia(payload.mediaIds);
+    }
   }
 
   private async processStoryEvent(event: OutboxEvent): Promise<void> {
@@ -320,16 +368,23 @@ export class ImageModerationWorker {
       where: { id: payload.storyId, deletedAt: null },
       select: {
         id: true,
+        expiresAt: true,
         moderationState: true,
         moderationReason: true,
       },
     });
     if (!story) return;
     if (
-      story.moderationState !== UgcModerationState.PENDING &&
-      story.moderationReason !== "image:moderation_queued" &&
-      story.moderationReason !== "image:moderation_unavailable"
+      !isQueuedOrUnavailablePending(
+        story.moderationState,
+        story.moderationReason,
+      )
     ) {
+      return;
+    }
+    const nowBefore = new Date();
+    if (story.expiresAt != null && story.expiresAt <= nowBefore) {
+      await this.expirePendingStory(payload.storyId, payload.mediaId, nowBefore);
       return;
     }
 
@@ -363,24 +418,71 @@ export class ImageModerationWorker {
         moderationState: UgcModerationState.REJECTED,
         moderationReason: reason,
       });
+      await this.recordModerationNotification({
+        sourceEventId: event.id,
+        recipientId: payload.authorId,
+        code: "MODERATION_REJECTED",
+        targetType: "story",
+        targetId: payload.storyId,
+        title: "Story image not approved",
+        message:
+          "Your story image violated content guidelines and was not published.",
+      });
+      return;
+    }
+
+    const currentStory = await this.database.story.findFirst({
+      where: { id: payload.storyId, deletedAt: null },
+      select: {
+        expiresAt: true,
+        moderationState: true,
+        moderationReason: true,
+      },
+    });
+    if (
+      !currentStory ||
+      !isQueuedOrUnavailablePending(
+        currentStory.moderationState,
+        currentStory.moderationReason,
+      )
+    ) {
+      return;
+    }
+    const nowAfter = new Date();
+    if (currentStory.expiresAt != null && currentStory.expiresAt <= nowAfter) {
+      await this.expirePendingStory(payload.storyId, payload.mediaId, nowAfter);
       return;
     }
 
     if (verdict.decision === "MANUAL_REVIEW") {
       await this.database.story.updateMany({
-        where: { id: payload.storyId, deletedAt: null },
+        where: {
+          id: payload.storyId,
+          deletedAt: null,
+          moderationState: UgcModerationState.PENDING,
+        },
         data: {
           moderationState: UgcModerationState.PENDING,
           isHidden: true,
-          moderatedAt: new Date(),
+          moderatedAt: nowAfter,
           moderationReason: `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
         },
+      });
+      await this.recordModerationNotification({
+        sourceEventId: event.id,
+        recipientId: payload.authorId,
+        code: "MODERATION_MANUAL_REVIEW",
+        targetType: "story",
+        targetId: payload.storyId,
+        title: "Story under review",
+        message:
+          "Your story was submitted for admin review and remains private until approved.",
       });
       return;
     }
 
     await this.media.promotePostMediaToPublic([payload.mediaId]);
-    await this.database.story.updateMany({
+    const updated = await this.database.story.updateMany({
       where: {
         id: payload.storyId,
         deletedAt: null,
@@ -389,10 +491,13 @@ export class ImageModerationWorker {
       data: {
         moderationState: UgcModerationState.APPROVED,
         isHidden: false,
-        moderatedAt: new Date(),
+        moderatedAt: nowAfter,
         moderationReason: null,
       },
     });
+    if (updated.count === 0) {
+      await this.media.discardRejectedPostMedia([payload.mediaId]);
+    }
   }
 
   private async processMediaEvent(event: OutboxEvent): Promise<void> {
@@ -401,15 +506,19 @@ export class ImageModerationWorker {
       where: { id: payload.mediaId, deletedAt: null },
       select: {
         id: true,
+        ownerUserId: true,
+        kind: true,
+        createdAt: true,
         moderationState: true,
         moderationReason: true,
       },
     });
     if (!asset) return;
     if (
-      asset.moderationState !== UgcModerationState.PENDING &&
-      asset.moderationReason !== "image:moderation_queued" &&
-      asset.moderationReason !== "image:moderation_unavailable"
+      !isQueuedOrUnavailablePending(
+        asset.moderationState,
+        asset.moderationReason,
+      )
     ) {
       return;
     }
@@ -427,17 +536,57 @@ export class ImageModerationWorker {
       requestId: payload.requestId,
     });
 
+    const kind = asset.kind ?? payload.kind;
+    const isProfileOrCover =
+      kind === MediaKind.PROFILE_PHOTO || kind === MediaKind.COVER_PHOTO;
+    const photoLabel =
+      kind === MediaKind.COVER_PHOTO ? "cover photo" : "profile photo";
+
     if (verdict.decision === "REJECTED") {
       await this.media.discardRejectedPostMedia([payload.mediaId], {
         moderationState: UgcModerationState.REJECTED,
         moderationReason: `image:rejected(score=${verdict.nsfwScore.toFixed(2)})`,
       });
+      await this.recordModerationNotification({
+        sourceEventId: event.id,
+        recipientId: payload.ownerUserId,
+        code: "MODERATION_REJECTED",
+        targetType: kind === MediaKind.COVER_PHOTO ? "cover_photo" : "profile_photo",
+        targetId: payload.mediaId,
+        title: "Photo not approved",
+        message: `Your new ${photoLabel} violated content guidelines and was not applied.`,
+      });
+      return;
+    }
+
+    const currentAsset = await this.database.mediaAsset.findFirst({
+      where: { id: payload.mediaId, deletedAt: null },
+      select: {
+        id: true,
+        ownerUserId: true,
+        kind: true,
+        createdAt: true,
+        moderationState: true,
+        moderationReason: true,
+      },
+    });
+    if (
+      !currentAsset ||
+      !isQueuedOrUnavailablePending(
+        currentAsset.moderationState,
+        currentAsset.moderationReason,
+      )
+    ) {
       return;
     }
 
     if (verdict.decision === "MANUAL_REVIEW") {
       await this.database.mediaAsset.updateMany({
-        where: { id: payload.mediaId, deletedAt: null },
+        where: {
+          id: payload.mediaId,
+          deletedAt: null,
+          moderationState: UgcModerationState.PENDING,
+        },
         data: {
           visibility: MediaVisibility.PRIVATE,
           moderationState: UgcModerationState.PENDING,
@@ -445,10 +594,186 @@ export class ImageModerationWorker {
           moderationReason: `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
         },
       });
+      await this.recordModerationNotification({
+        sourceEventId: event.id,
+        recipientId: payload.ownerUserId,
+        code: "MODERATION_MANUAL_REVIEW",
+        targetType: kind === MediaKind.COVER_PHOTO ? "cover_photo" : "profile_photo",
+        targetId: payload.mediaId,
+        title: "Photo under review",
+        message: `Your new ${photoLabel} was submitted for admin review and remains private until approved.`,
+      });
       return;
     }
 
     await this.media.promotePostMediaToPublic([payload.mediaId]);
+
+    if (isProfileOrCover) {
+      await this.applyApprovedProfileOrCoverPhoto({
+        mediaId: payload.mediaId,
+        ownerUserId: currentAsset.ownerUserId ?? payload.ownerUserId,
+        kind:
+          kind === MediaKind.COVER_PHOTO
+            ? MediaKind.COVER_PHOTO
+            : MediaKind.PROFILE_PHOTO,
+        assetCreatedAt: currentAsset.createdAt ?? new Date(0),
+      });
+      await this.recordModerationNotification({
+        sourceEventId: event.id,
+        recipientId: payload.ownerUserId,
+        code: "MODERATION_APPROVED",
+        targetType: kind === MediaKind.COVER_PHOTO ? "cover_photo" : "profile_photo",
+        targetId: payload.mediaId,
+        title: "Photo updated",
+        message: `Your new ${photoLabel} passed review and is now live.`,
+      });
+    }
+  }
+
+  private async expirePendingStory(
+    storyId: string,
+    mediaId: string,
+    now: Date,
+  ): Promise<void> {
+    const reason = "story:expired_while_pending";
+    await this.database.story.updateMany({
+      where: {
+        id: storyId,
+        deletedAt: null,
+        moderationState: UgcModerationState.PENDING,
+      },
+      data: {
+        moderationState: UgcModerationState.REJECTED,
+        isHidden: true,
+        deletedAt: now,
+        moderatedAt: now,
+        moderationReason: reason,
+      },
+    });
+    await this.media.discardRejectedPostMedia([mediaId], {
+      moderationState: UgcModerationState.REJECTED,
+      moderationReason: reason,
+    });
+  }
+
+  private async applyApprovedProfileOrCoverPhoto(input: {
+    mediaId: string;
+    ownerUserId: string;
+    kind: typeof MediaKind.PROFILE_PHOTO | typeof MediaKind.COVER_PHOTO;
+    assetCreatedAt: Date;
+  }): Promise<void> {
+    const userDelegate = (this.database as unknown as { user?: PrismaClient["user"] }).user;
+    if (!userDelegate || typeof userDelegate.findFirst !== "function") {
+      return;
+    }
+    const isProfilePhoto = input.kind === MediaKind.PROFILE_PHOTO;
+    const owner = await userDelegate.findFirst({
+      where: {
+        id: input.ownerUserId,
+        deletedAt: null,
+        status: UserStatus.ACTIVE,
+      },
+      select: {
+        id: true,
+        profilePhoto: { select: { id: true, createdAt: true } },
+        coverPhoto: { select: { id: true, createdAt: true } },
+      },
+    });
+    if (!owner) return;
+
+    const currentPhoto = isProfilePhoto ? owner.profilePhoto : owner.coverPhoto;
+    // Never let an older queued upload overwrite a newer already-active photo.
+    if (
+      currentPhoto &&
+      currentPhoto.id !== input.mediaId &&
+      currentPhoto.createdAt > input.assetCreatedAt
+    ) {
+      return;
+    }
+
+    if (typeof this.database.$transaction === "function") {
+      await this.database.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: owner.id },
+          data: isProfilePhoto
+            ? { profilePhotoMediaId: input.mediaId }
+            : { coverPhotoMediaId: input.mediaId },
+        });
+        if (currentPhoto?.id !== input.mediaId) {
+          const created = await tx.post.create({
+            data: {
+              authorId: owner.id,
+              kind: isProfilePhoto
+                ? PostKind.PROFILE_PHOTO_UPDATE
+                : PostKind.COVER_PHOTO_UPDATE,
+              body: null,
+              media: { create: [{ mediaAssetId: input.mediaId, sortOrder: 0 }] },
+            },
+            select: { id: true },
+          });
+          await tx.user.update({
+            where: { id: owner.id },
+            data: { postCount: { increment: 1 } },
+          });
+          await tx.outboxEvent.create({
+            data: {
+              eventType: "post.created",
+              aggregateType: "post",
+              aggregateId: created.id,
+              payload: { postId: created.id, authorId: owner.id },
+              status: OutboxStatus.PENDING,
+            },
+          });
+        }
+      });
+      return;
+    }
+
+    await userDelegate.update({
+      where: { id: owner.id },
+      data: isProfilePhoto
+        ? { profilePhotoMediaId: input.mediaId }
+        : { coverPhotoMediaId: input.mediaId },
+    });
+  }
+
+  private async recordModerationNotification(input: {
+    sourceEventId: string;
+    recipientId: string;
+    code: "MODERATION_REJECTED" | "MODERATION_MANUAL_REVIEW" | "MODERATION_APPROVED";
+    targetType: "post" | "story" | "profile_photo" | "cover_photo";
+    targetId: string;
+    title: string;
+    message: string;
+  }): Promise<void> {
+    const notificationDelegate = (
+      this.database as unknown as { notification?: PrismaClient["notification"] }
+    ).notification;
+    if (
+      !notificationDelegate ||
+      typeof notificationDelegate.create !== "function"
+    ) {
+      return;
+    }
+    try {
+      await notificationDelegate.create({
+        data: {
+          sourceEventId: input.sourceEventId,
+          recipientId: input.recipientId,
+          actorId: null,
+          type: "SYSTEM",
+          payload: {
+            code: input.code,
+            targetType: input.targetType,
+            targetId: input.targetId,
+            title: input.title,
+            message: input.message,
+          } satisfies Prisma.InputJsonObject,
+        },
+      });
+    } catch {
+      // Idempotent duplicate sourceEventId or optional notification delivery must never fail moderation.
+    }
   }
 
   private async failOrRetry(event: OutboxEvent, error: unknown): Promise<void> {
@@ -551,4 +876,17 @@ export class ImageModerationWorker {
     }, delayMs);
     this.timer.unref();
   }
+}
+
+function isQueuedOrUnavailablePending(
+  moderationState: UgcModerationState,
+  moderationReason: string | null | undefined,
+): boolean {
+  return (
+    moderationState === UgcModerationState.PENDING &&
+    (moderationReason === null ||
+      moderationReason === undefined ||
+      moderationReason === "image:moderation_queued" ||
+      moderationReason === "image:moderation_unavailable")
+  );
 }

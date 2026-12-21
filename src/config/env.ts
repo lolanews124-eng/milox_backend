@@ -189,8 +189,8 @@ const envSchema = z
       .default("balanced"),
     /** async = concurrency-1 PostgreSQL background queue (recommended for VPS); sync = inline check. */
     MILOX_MODERATION_MODE: z.enum(["async", "sync"]).default("async"),
-    /** Profile/cover photos use PATCH /users/me immediately after upload on existing web/app clients, so sync is default. */
-    MILOX_PROFILE_MODERATION_MODE: z.enum(["async", "sync"]).default("sync"),
+    /** Profile/cover photos default to async background moderation so uploads return immediately. */
+    MILOX_PROFILE_MODERATION_MODE: z.enum(["async", "sync"]).default("async"),
     MILOX_MODERATION_POLL_MS: z.coerce
       .number()
       .int()

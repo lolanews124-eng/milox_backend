@@ -42,8 +42,8 @@ const KIND_BUDGETS: Partial<
   [MediaKind.CHAT_IMAGE]: { maxEdge: 1_080, maxBytes: 200_000 },
 };
 
-const QUALITY_STEPS = [82, 74, 66, 58, 50, 42] as const;
-const EDGE_FALLBACK_FACTORS = [1, 0.85, 0.72, 0.6] as const;
+const QUALITY_STEPS = [80, 68, 56, 44] as const;
+const EDGE_FALLBACK_FACTORS = [1, 0.8, 0.64] as const;
 
 export interface MediaServiceDependencies {
   imageModeration?: ImageModerationClient;
@@ -387,6 +387,21 @@ export class MediaService {
         metadata.height > 12_000
       ) {
         throw new Error("Invalid image dimensions");
+      }
+      if (
+        detected.mime === "image/webp" &&
+        (!metadata.orientation || metadata.orientation === 1) &&
+        Math.max(metadata.width, metadata.height) <= budget.maxEdge &&
+        input.length <= budget.maxBytes
+      ) {
+        return {
+          data: input,
+          info: {
+            width: metadata.width,
+            height: metadata.height,
+            size: input.length,
+          },
+        };
       }
       return await encodeWithinBudget(image, budget.maxEdge, budget.maxBytes);
     } catch (error) {
@@ -795,7 +810,7 @@ async function encodeWithinBudget(
           fit: "inside",
           withoutEnlargement: true,
         })
-        .webp({ quality, effort: 4 })
+        .webp({ quality, effort: 3 })
         .toBuffer({ resolveWithObject: true });
 
       const candidate = {

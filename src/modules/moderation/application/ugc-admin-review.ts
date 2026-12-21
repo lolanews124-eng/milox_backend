@@ -257,6 +257,7 @@ export async function resolveUgcReview(
       where: { id: input.resourceId, deletedAt: null },
       select: {
         id: true,
+        expiresAt: true,
         mediaAsset: {
           select: { id: true, storageKey: true, visibility: true },
         },
@@ -264,6 +265,31 @@ export async function resolveUgcReview(
     });
     if (!story) {
       throw new AppError("NOT_FOUND", "Story not found", 404);
+    }
+    if (input.action === "approve" && story.expiresAt <= now) {
+      await database.story.updateMany({
+        where: { id: input.resourceId, deletedAt: null },
+        data: {
+          moderationState: UgcModerationState.REJECTED,
+          isHidden: true,
+          deletedAt: now,
+          moderatedAt: now,
+          moderationReason: "story:expired_while_pending",
+        },
+      });
+      await discardMediaAssets(
+        database,
+        [story.mediaAsset],
+        resolvedRoot,
+        UgcModerationState.REJECTED,
+        now,
+        "story:expired_while_pending",
+      );
+      throw new AppError(
+        "STORY_EXPIRED",
+        "This story expired while pending review and cannot be published",
+        422,
+      );
     }
     await database.story.updateMany({
       where: { id: input.resourceId, deletedAt: null },
