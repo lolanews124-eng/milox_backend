@@ -17,9 +17,13 @@ import { EmailWorker } from "./jobs/email/email-worker.js";
 import { FeedScoreWorker } from "./jobs/feed/feed-score-worker.js";
 import { ImageModerationWorker } from "./jobs/moderation/image-moderation-worker.js";
 import { NotificationOutboxWorker } from "./jobs/notifications/notification-outbox-worker.js";
+import { GooglePlayVoidedWorker } from "./jobs/payments/google-play-voided-worker.js";
 import { SubscriptionExpiryWorker } from "./jobs/premium/subscription-expiry-worker.js";
 import { InactiveAccountWorker } from "./jobs/users/inactive-account-worker.js";
 import { BotActivityWorker } from "./jobs/bots/bot-activity-worker.js";
+import { GooglePlayService } from "./modules/payments/application/google-play-service.js";
+import { GooglePlayClient } from "./modules/payments/infrastructure/google-play-client.js";
+import { VerifiedBadgeService } from "./modules/premium/application/verified-badge-service.js";
 import { CryptoService } from "./modules/auth/application/services/crypto-service.js";
 import { createChatService } from "./modules/chat/index.js";
 import { CallService } from "./modules/calls/index.js";
@@ -53,6 +57,15 @@ const crypto = new CryptoService(config);
 const emailWorker = new EmailWorker(prisma, config);
 const feedScoreWorker = new FeedScoreWorker(prisma, config);
 const subscriptionExpiryWorker = new SubscriptionExpiryWorker(prisma, config);
+const googlePlayVoidedWorker = new GooglePlayVoidedWorker(
+  new GooglePlayService(
+    prisma,
+    config,
+    new GooglePlayClient(config),
+    new VerifiedBadgeService(prisma),
+  ),
+  config.GOOGLE_PLAY_VOIDED_SYNC_MS,
+);
 const inactiveAccountWorker = new InactiveAccountWorker(prisma, config);
 const feedCursors = new FeedCursorCodec(
   config.CURSOR_SIGNING_SECRET ?? config.JWT_ACCESS_SECRET,
@@ -208,6 +221,7 @@ async function bootstrap(): Promise<void> {
     void emailWorker.start();
     feedScoreWorker.start();
     subscriptionExpiryWorker.start();
+    googlePlayVoidedWorker.start();
     inactiveAccountWorker.start();
     callLifecycleWorker.start();
     void chatOutboxWorker.start();
@@ -227,6 +241,7 @@ async function shutdown(signal: string): Promise<void> {
   emailWorker.stop();
   feedScoreWorker.stop();
   subscriptionExpiryWorker.stop();
+  googlePlayVoidedWorker.stop();
   inactiveAccountWorker.stop();
   callLifecycleWorker.stop();
   chatOutboxWorker.stop();

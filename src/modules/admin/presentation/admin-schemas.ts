@@ -627,6 +627,25 @@ export const adminPaymentFunnelQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
 });
 
+export const adminPaymentTransactionsQuerySchema = z.object({
+  provider: z.enum(["ALL", "GOOGLE_PLAY", "RAZORPAY", "PAYPAL"]).default("ALL"),
+  status: z
+    .enum([
+      "ALL",
+      "PENDING",
+      "COMPLETED",
+      "FAILED",
+      "CANCELLED",
+      "EXPIRED",
+      "VOIDED",
+      "REVOKED",
+    ])
+    .default("ALL"),
+  q: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
 export const adminIncomeQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(50),

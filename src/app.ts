@@ -104,6 +104,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     dependencies.calls,
     dependencies.onEmailSettingsUpdated,
     paypalClient,
+    payments.googlePlayClient,
   );
   const bots = createBotsModule(config, database, auth.authenticate);
   const blog = createBlogModule(database);

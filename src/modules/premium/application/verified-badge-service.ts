@@ -41,6 +41,8 @@ function presentProduct(row: {
   pricePoints: number;
   durationDays: number;
   paymentInstructions: string | null;
+  googlePlayProductId: string | null;
+  googlePlayProductType: string | null;
   updatedAt: Date;
 }) {
   return {
@@ -53,6 +55,8 @@ function presentProduct(row: {
     pricePoints: row.pricePoints,
     durationDays: row.durationDays,
     paymentInstructions: row.paymentInstructions,
+    googlePlayProductId: row.googlePlayProductId,
+    googlePlayProductType: row.googlePlayProductType,
     updatedAt: row.updatedAt.toISOString(),
     cashEnabled: row.priceCents > 0,
     pointsEnabled: row.pricePoints > 0,
@@ -440,6 +444,63 @@ export class VerifiedBadgeService {
       return (database as PrismaClient).$transaction(run);
     }
     return run(database as Prisma.TransactionClient);
+  }
+
+  async completeGooglePlayPurchase(
+    input: {
+      userId: string;
+      amountCents: number;
+      currency: string;
+      durationDays: number;
+      tokenHash: string;
+      orderId?: string | null;
+    },
+    tx: Prisma.TransactionClient,
+  ) {
+    const note = `gplay:${input.tokenHash}`;
+    const existing = await tx.verifiedBadgeOrder.findFirst({
+      where: { note },
+    });
+    if (existing?.status === VerifiedBadgeOrderStatus.COMPLETED) {
+      return existing;
+    }
+    const expiresAt = this.computeExpiry(
+      input.durationDays,
+      await this.currentExpiry(tx, input.userId),
+    );
+    await this.grantBadge(tx, input.userId, expiresAt);
+    return tx.verifiedBadgeOrder.create({
+      data: {
+        userId: input.userId,
+        status: VerifiedBadgeOrderStatus.COMPLETED,
+        paymentMethod: VerifiedBadgePaymentMethod.GOOGLE_PLAY,
+        amountCents: input.amountCents,
+        pointsSpent: 0,
+        currency: input.currency,
+        durationDays: input.durationDays,
+        badgeExpiresAt: expiresAt,
+        processedAt: new Date(),
+        note,
+      },
+    });
+  }
+
+  async revokeGooglePlayOrder(
+    input: { userId: string; tokenHash: string; reason: string },
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const note = `gplay:${input.tokenHash}`;
+    await tx.verifiedBadgeOrder.updateMany({
+      where: {
+        userId: input.userId,
+        note,
+        status: VerifiedBadgeOrderStatus.COMPLETED,
+      },
+      data: {
+        status: VerifiedBadgeOrderStatus.CANCELLED,
+        note: `${note}:${input.reason}`.slice(0, 500),
+      },
+    });
   }
 
   private async completePointsPurchase(

@@ -73,6 +73,7 @@ import {
   emailCampaignListQuerySchema,
   emailCampaignRecipientsQuerySchema,
   adminPaymentFunnelQuerySchema,
+  adminPaymentTransactionsQuerySchema,
   adminIncomeQuerySchema,
   createCmsPageSchema,
   createInterestTagSchema,
@@ -1112,6 +1113,29 @@ export class AdminController {
     const data = await this.admin.paymentFunnelReport(query.days, {
       page: query.page,
       limit: query.limit,
+    });
+    response.status(200).json(success(request, data));
+  };
+
+  getGooglePlayStatus = (
+    request: Request,
+    response: Response,
+  ): void => {
+    const data = this.admin.getGooglePlayStatus();
+    response.status(200).json(success(request, data));
+  };
+
+  listPaymentTransactions = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const query = adminPaymentTransactionsQuerySchema.parse(request.query);
+    const data = await this.admin.listPaymentTransactions({
+      provider: query.provider,
+      status: query.status,
+      page: query.page,
+      limit: query.limit,
+      ...(query.q ? { q: query.q } : {}),
     });
     response.status(200).json(success(request, data));
   };

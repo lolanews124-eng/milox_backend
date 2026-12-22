@@ -230,6 +230,7 @@ enum VerifiedBadgePaymentMethod {
   MANUAL
   PAYPAL
   RAZORPAY
+  GOOGLE_PLAY
 }
 
 enum PaypalCheckoutKind {
@@ -249,6 +250,23 @@ enum PaymentGateway {
   PAYPAL
   CASHFREE
   RAZORPAY
+  GOOGLE_PLAY
+}
+
+enum GooglePlayProductType {
+  CONSUMABLE
+  NON_CONSUMABLE
+  SUBSCRIPTION_PREPAID
+  SUBSCRIPTION_AUTO_RENEWING
+}
+
+enum GooglePlayPurchaseStatus {
+  PENDING
+  PURCHASED
+  CANCELED
+  EXPIRED
+  VOIDED
+  REVOKED
 }
 
 enum ReferralStatus {
@@ -487,6 +505,7 @@ model User {
   verifiedBadgeOrders VerifiedBadgeOrder[] @relation("VerifiedBadgeBuyer")
   verifiedBadgeOrdersProcessed VerifiedBadgeOrder[] @relation("VerifiedBadgeOrderProcessor")
   paypalCheckouts     PaypalCheckout[]
+  googlePlayPurchases GooglePlayPurchase[]
   moderationActions   ModerationAction[]       @relation("ModerationTargetUser")
   moderationActionsBy ModerationAction[]       @relation("ModerationActor")
   idempotencyRecords  IdempotencyRecord[]
@@ -1670,35 +1689,44 @@ model PremiumPlan {
 }
 
 model PremiumPlanPrice {
-  id           String              @id @default(uuid()) @db.Uuid
-  planId       String              @db.Uuid
-  billingCycle PremiumBillingCycle
-  priceCents   Int
-  durationDays Int
-  isActive     Boolean             @default(true)
-  createdAt    DateTime            @default(now())
-  updatedAt    DateTime            @updatedAt
+  id                    String                 @id @default(uuid()) @db.Uuid
+  planId                String                 @db.Uuid
+  billingCycle          PremiumBillingCycle
+  priceCents            Int
+  durationDays          Int
+  isActive              Boolean                @default(true)
+  googlePlayProductId   String?                @db.VarChar(128)
+  googlePlayBasePlanId  String?                @db.VarChar(128)
+  googlePlayProductType GooglePlayProductType?
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
 
   plan          PremiumPlan        @relation(fields: [planId], references: [id], onDelete: Cascade)
   subscriptions UserSubscription[]
 
   @@unique([planId, billingCycle])
   @@index([planId, isActive])
+  @@index([googlePlayProductId, googlePlayBasePlanId])
   @@map("premium_plan_prices")
 }
 
 model UserSubscription {
-  id           String               @id @default(uuid()) @db.Uuid
-  userId       String               @db.Uuid
-  planId       String               @db.Uuid
-  planPriceId  String?              @db.Uuid
-  billingCycle PremiumBillingCycle  @default(MONTHLY)
-  status       SubscriptionStatus   @default(ACTIVE)
-  startsAt     DateTime
-  endsAt       DateTime
-  cancelledAt  DateTime?
-  createdAt    DateTime             @default(now())
-  updatedAt    DateTime             @updatedAt
+  id                   String               @id @default(uuid()) @db.Uuid
+  userId               String               @db.Uuid
+  planId               String               @db.Uuid
+  planPriceId          String?              @db.Uuid
+  billingCycle         PremiumBillingCycle  @default(MONTHLY)
+  status               SubscriptionStatus   @default(ACTIVE)
+  paymentProvider      PaymentGateway?
+  googlePlayPurchaseId String?              @db.Uuid
+  externalOrderId      String?              @db.VarChar(128)
+  autoRenewing         Boolean              @default(false)
+  startsAt             DateTime
+  endsAt               DateTime
+  cancelledAt          DateTime?
+  revokedAt            DateTime?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
 
   user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   plan      PremiumPlan       @relation(fields: [planId], references: [id], onDelete: Restrict)
@@ -1706,6 +1734,7 @@ model UserSubscription {
 
   @@index([userId, status])
   @@index([endsAt])
+  @@index([googlePlayPurchaseId])
   @@map("user_subscriptions")
 }
 
@@ -1723,9 +1752,11 @@ model VerifiedBadgeProduct {
   /// 0 = lifetime until admin revokes.
   durationDays         Int      @default(365)
   /// Shown to users for UPI / bank transfer before they submit a manual order.
-  paymentInstructions  String?  @db.VarChar(2000)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  paymentInstructions  String?                @db.VarChar(2000)
+  googlePlayProductId  String?                @db.VarChar(128)
+  googlePlayProductType GooglePlayProductType? @default(NON_CONSUMABLE)
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
 
   @@map("verified_badge_products")
 }
@@ -1988,20 +2019,88 @@ model PaypalCheckout {
 
 /// Admin-configured money → points packages for future in-app purchases.
 model PointPurchaseRate {
-  id          String   @id @default(uuid()) @db.Uuid
-  currency    String   @default("USD") @db.VarChar(3)
+  id                  String   @id @default(uuid()) @db.Uuid
+  currency            String   @default("USD") @db.VarChar(3)
   /// Price in USD cents (PayPal).
-  amountMinor Int
-  points      Int
-  label       String?  @db.VarChar(120)
-  isActive    Boolean  @default(true)
-  sortOrder   Int      @default(0)
-  updatedById String?  @db.Uuid
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  amountMinor         Int
+  points              Int
+  label               String?  @db.VarChar(120)
+  isActive            Boolean  @default(true)
+  sortOrder           Int      @default(0)
+  googlePlayProductId String?  @unique @db.VarChar(128)
+  /// Policy gate: keep false while Milox Points remain P2P transferable between matches.
+  googlePlayEligible  Boolean  @default(false)
+  updatedById         String?  @db.Uuid
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@index([isActive, sortOrder])
   @@map("point_purchase_rates")
+}
+
+model GooglePlayPurchase {
+  id                   String                   @id @default(uuid()) @db.Uuid
+  userId               String                   @db.Uuid
+  provider             PaymentGateway           @default(GOOGLE_PLAY)
+  kind                 PaypalCheckoutKind
+  productId            String                   @db.VarChar(128)
+  basePlanId           String?                  @db.VarChar(128)
+  productType          GooglePlayProductType
+  packageName          String                   @db.VarChar(160)
+  purchaseToken        String                   @unique @db.Text
+  purchaseTokenHash    String                   @unique @db.Char(64)
+  orderId              String?                  @unique @db.VarChar(128)
+  obfuscatedAccountId  String?                  @db.VarChar(128)
+  status               GooglePlayPurchaseStatus @default(PENDING)
+  verificationStatus   String                   @default("PENDING") @db.VarChar(32)
+  purchaseStateRaw     Int?
+  acknowledgementState String?                  @db.VarChar(48)
+  consumptionState     String?                  @db.VarChar(48)
+  amountMinor          Int?
+  currency             String?                  @db.Char(3)
+  pointsCredited       Int?
+  packId               String?                  @db.Uuid
+  planId               String?                  @db.Uuid
+  planPriceId          String?                  @db.Uuid
+  billingCycle         PremiumBillingCycle?
+  entitlementExpiresAt DateTime?
+  verifiedAt           DateTime?
+  fulfilledAt          DateTime?
+  acknowledgedAt       DateTime?
+  consumedAt           DateTime?
+  voidedAt             DateTime?
+  voidReason           String?                  @db.VarChar(255)
+  lastRtdnType         String?                  @db.VarChar(64)
+  lastRtdnAt           DateTime?
+  auditMetadata        Json?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([productId, status])
+  @@map("google_play_purchases")
+}
+
+model GooglePlayRtdnEvent {
+  id                String   @id @default(uuid()) @db.Uuid
+  messageId         String   @unique @db.VarChar(128)
+  eventType         String   @db.VarChar(64)
+  packageName       String   @db.VarChar(160)
+  productId         String?  @db.VarChar(128)
+  purchaseTokenHash String?  @db.Char(64)
+  orderId           String?  @db.VarChar(128)
+  status            String   @default("PROCESSED") @db.VarChar(32)
+  errorMessage      String?  @db.VarChar(500)
+  rawSummary        Json?
+  processedAt       DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  @@index([purchaseTokenHash])
+  @@index([createdAt])
+  @@map("google_play_rtdn_events")
 }
 
 /// Super-admin PayPal keys. Overrides env when clientId + secret are set.

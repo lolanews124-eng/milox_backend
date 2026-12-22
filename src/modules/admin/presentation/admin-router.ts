@@ -690,6 +690,18 @@ export function createAdminRouter(
     asyncHandler(controller.paymentFunnelReport),
   );
   router.get(
+    "/payments/google-play/status",
+    readLimit,
+    adminOnly,
+    controller.getGooglePlayStatus,
+  );
+  router.get(
+    "/payments/transactions",
+    readLimit,
+    adminOnly,
+    asyncHandler(controller.listPaymentTransactions),
+  );
+  router.get(
     "/cms-pages",
     readLimit,
     adminOnly,

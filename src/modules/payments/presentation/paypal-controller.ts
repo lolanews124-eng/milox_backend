@@ -3,22 +3,32 @@ import { PremiumBillingCycle } from "@prisma/client";
 
 import { AppError } from "../../../shared/errors/app-error.js";
 import type { CheckoutService } from "../application/checkout-service.js";
+import type { GooglePlayService } from "../application/google-play-service.js";
 import {
   capturePaypalSchema,
+  checkoutOptionsQuerySchema,
   createPaypalCheckoutSchema,
   markCheckoutSchema,
+  restoreGooglePlaySchema,
+  verifyGooglePlaySchema,
   verifyRazorpaySchema,
 } from "./paypal-schemas.js";
 
 export class PaypalController {
-  constructor(private readonly checkout: CheckoutService) {}
+  constructor(
+    private readonly checkout: CheckoutService,
+    private readonly googlePlay?: GooglePlayService,
+  ) {}
 
   getOptions = async (request: Request, response: Response): Promise<void> => {
     const userId = request.auth?.userId;
     if (!userId) {
       throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
     }
-    const data = await this.checkout.getOptions(userId);
+    const query = checkoutOptionsQuerySchema.parse(request.query);
+    const data = await this.checkout.getOptions(userId, {
+      platform: query.platform,
+    });
     response.status(200).json({
       success: true,
       data,
@@ -128,5 +138,99 @@ export class PaypalController {
       transmissionTime: String(request.header("paypal-transmission-time") ?? ""),
     });
     response.status(200).json({ success: true });
+  };
+
+  verifyGooglePlay = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const userId = request.auth?.userId;
+    if (!userId) {
+      throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
+    }
+    if (!this.googlePlay) {
+      throw new AppError(
+        "GOOGLE_PLAY_NOT_CONFIGURED",
+        "Google Play Billing is not enabled",
+        503,
+      );
+    }
+    const input = verifyGooglePlaySchema.parse(request.body as unknown);
+    const data = await this.googlePlay.verifyAndFulfill(userId, {
+      productId: input.productId,
+      purchaseToken: input.purchaseToken,
+      packageName: input.packageName,
+      ...(input.orderId ? { orderId: input.orderId } : {}),
+      ...(input.basePlanId ? { basePlanId: input.basePlanId } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.packId ? { packId: input.packId } : {}),
+      ...(input.planId ? { planId: input.planId } : {}),
+      ...(input.billingCycle
+        ? { billingCycle: input.billingCycle }
+        : {}),
+    });
+    response.status(data.pending ? 202 : 200).json({
+      success: true,
+      data,
+      meta: { requestId: request.requestId },
+    });
+  };
+
+  restoreGooglePlay = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const userId = request.auth?.userId;
+    if (!userId) {
+      throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
+    }
+    if (!this.googlePlay) {
+      throw new AppError(
+        "GOOGLE_PLAY_NOT_CONFIGURED",
+        "Google Play Billing is not enabled",
+        503,
+      );
+    }
+    const input = restoreGooglePlaySchema.parse(request.body as unknown);
+    const data = await this.googlePlay.restorePurchases(
+      userId,
+      input.purchases.map((item) => ({
+        productId: item.productId,
+        purchaseToken: item.purchaseToken,
+        packageName: item.packageName,
+        ...(item.orderId ? { orderId: item.orderId } : {}),
+        ...(item.basePlanId ? { basePlanId: item.basePlanId } : {}),
+      })),
+    );
+    response.status(200).json({
+      success: true,
+      data,
+      meta: { requestId: request.requestId },
+    });
+  };
+
+  googlePlayRtdn = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    if (!this.googlePlay) {
+      throw new AppError(
+        "GOOGLE_PLAY_NOT_CONFIGURED",
+        "Google Play Billing is not enabled",
+        503,
+      );
+    }
+    const raw =
+      (request as Request & { rawBody?: string }).rawBody ??
+      (typeof request.body === "string"
+        ? request.body
+        : Buffer.isBuffer(request.body)
+          ? request.body.toString("utf8")
+          : JSON.stringify(request.body ?? {}));
+    const result = await this.googlePlay.handleRtdn(
+      request.header("authorization"),
+      raw,
+    );
+    response.status(200).json({ success: true, data: result });
   };
 }

@@ -69,6 +69,12 @@ import { presentMobileAppConfig } from "../../../app-release/mobile-app-config.j
 import type { AppConfig } from "../../../../config/env.js";
 import { paymentFunnelReport } from "../../../payments/application/paypal-settings.js";
 import {
+  listUnifiedPaymentTransactions,
+  type AdminTransactionProviderFilter,
+  type AdminTransactionStatusFilter,
+} from "../../../payments/application/payment-admin-reports.js";
+import type { GooglePlayBillingGateway } from "../../../payments/infrastructure/google-play-client.js";
+import {
   presentRazorpaySettings,
 } from "../../../payments/application/razorpay-settings.js";
 import {
@@ -110,6 +116,7 @@ export class AdminService {
       config: AppConfig;
       client: PaypalClient;
     },
+    private readonly googlePlayClient?: GooglePlayBillingGateway,
   ) {}
 
   private requireEmailCampaigns(): EmailCampaignService {
@@ -1818,6 +1825,33 @@ export class AdminService {
       );
     }
     return paymentFunnelReport(this.requireDatabase(), days, options);
+  }
+
+  getGooglePlayStatus(): object {
+    if (this.googlePlayClient) {
+      return this.googlePlayClient.getStatus();
+    }
+    const config = this.requireAppConfig();
+    return {
+      enabled: config.GOOGLE_PLAY_BILLING_ENABLED,
+      configured: false,
+      packageName: config.GOOGLE_PLAY_PACKAGE_NAME,
+      credentialSource: "none",
+      rtdnVerificationConfigured: Boolean(
+        config.GOOGLE_PLAY_RTDN_AUDIENCE.trim() &&
+          config.GOOGLE_PLAY_RTDN_SERVICE_ACCOUNT_EMAIL.trim(),
+      ),
+    };
+  }
+
+  listPaymentTransactions(options: {
+    provider?: AdminTransactionProviderFilter | undefined;
+    status?: AdminTransactionStatusFilter | undefined;
+    q?: string | undefined;
+    page?: number | undefined;
+    limit?: number | undefined;
+  }): Promise<object> {
+    return listUnifiedPaymentTransactions(this.requireDatabase(), options);
   }
 
   async listCmsPages(options: {

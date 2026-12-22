@@ -1,6 +1,6 @@
 import {
   PaypalCheckoutStatus,
-  PremiumBillingCycle,
+  type PremiumBillingCycle,
   type PrismaClient,
 } from "@prisma/client";
 
@@ -16,8 +16,9 @@ import {
   convertAmountMinor,
   presentMoneyForCountry,
 } from "./payment-money.js";
-import { PaypalService } from "./paypal-service.js";
-import { RazorpayService } from "./razorpay-service.js";
+import type { PaypalService } from "./paypal-service.js";
+import type { RazorpayService } from "./razorpay-service.js";
+import type { GooglePlayService } from "./google-play-service.js";
 
 type CheckoutInput =
   | { kind: "POINT_PACK"; packId: string }
@@ -34,9 +35,10 @@ export class CheckoutService {
     private readonly _config: AppConfig,
     private readonly razorpay: RazorpayService,
     private readonly paypal: PaypalService,
+    private readonly googlePlay?: GooglePlayService,
   ) {}
 
-  async getOptions(userId: string) {
+  async getOptions(userId: string, options?: { platform?: string | undefined }) {
     const user = await this.database.user.findUnique({
       where: { id: userId },
       select: { country: true },
@@ -52,9 +54,12 @@ export class CheckoutService {
         amountMinor: true,
         points: true,
         label: true,
+        googlePlayProductId: true,
+        googlePlayEligible: true,
       },
     });
 
+    const isAndroidClient = options?.platform === "android";
     const chargeCurrency = resolved.currency;
     const ranked = [...rows].sort((a, b) => {
       const aMatch = a.currency.toUpperCase() === chargeCurrency ? 0 : 1;
@@ -71,28 +76,70 @@ export class CheckoutService {
       return true;
     });
 
-    const packs = uniqueRows.map((pack) => {
-      const money = presentMoneyForCountry({
-        amountMinor: pack.amountMinor,
-        currency: pack.currency,
-        country: user?.country,
-        usdInrRate,
+    const packs = uniqueRows
+      .filter((pack) =>
+        isAndroidClient
+          ? pack.googlePlayEligible && Boolean(pack.googlePlayProductId)
+          : true,
+      )
+      .map((pack) => {
+        const money = presentMoneyForCountry({
+          amountMinor: pack.amountMinor,
+          currency: pack.currency,
+          country: user?.country,
+          usdInrRate,
+        });
+        return {
+          id: pack.id,
+          currency: money.currency,
+          amountMinor: money.amountMinor,
+          points: pack.points,
+          label: pack.label,
+          baseCurrency: pack.currency,
+          baseAmountMinor: pack.amountMinor,
+          googlePlayProductId: pack.googlePlayProductId,
+          googlePlayEligible: pack.googlePlayEligible,
+        };
       });
-      return {
-        id: pack.id,
-        currency: money.currency,
-        amountMinor: money.amountMinor,
-        points: pack.points,
-        label: pack.label,
-        baseCurrency: pack.currency,
-        baseAmountMinor: pack.amountMinor,
-      };
-    });
 
     const [razorpayConfigured, paypalConfigured] = await Promise.all([
       this.razorpay.isConfigured(),
       this.paypal.isConfigured(),
     ]);
+    const googlePlayEnabled = this._config.GOOGLE_PLAY_BILLING_ENABLED;
+    const googlePlayConfigured = this.googlePlay?.isConfigured() ?? false;
+
+    if (isAndroidClient) {
+      const pointsExcludedForTransferPolicy = uniqueRows.some(
+        (pack) => !pack.googlePlayEligible || !pack.googlePlayProductId,
+      );
+      const unavailableReason = !googlePlayEnabled
+        ? "Google Play Billing is disabled."
+        : !googlePlayConfigured
+          ? "Google Play Billing verification is being configured. Please check back shortly."
+          : null;
+      return {
+        gateway: "GOOGLE_PLAY" as const,
+        country: resolved.country,
+        profileCountry: user?.country ?? null,
+        currency: resolved.currency,
+        usdInrRate,
+        gatewayLabel: "Google Play",
+        payingAsMessage: "Google Play Billing · local store pricing",
+        changeCountryHint: pointsExcludedForTransferPolicy
+          ? "Milox Points packs are unavailable on Google Play because point transfers between users are active."
+          : "Purchases are processed securely through Google Play.",
+        checkoutAvailable: googlePlayEnabled && googlePlayConfigured,
+        unavailableReason,
+        packs: googlePlayEnabled && googlePlayConfigured ? packs : [],
+        razorpayConfigured,
+        paypalConfigured,
+        googlePlayConfigured,
+        googlePlayPackageName: this._config.GOOGLE_PLAY_PACKAGE_NAME,
+        cashfreeConfigured: false,
+      };
+    }
+
     const gatewayReady =
       resolved.gateway === "RAZORPAY" ? razorpayConfigured : paypalConfigured;
     const unavailableReason = gatewayReady
@@ -119,6 +166,8 @@ export class CheckoutService {
       packs: gatewayReady ? packs : [],
       razorpayConfigured,
       paypalConfigured,
+      googlePlayConfigured,
+      googlePlayPackageName: this._config.GOOGLE_PLAY_PACKAGE_NAME,
       cashfreeConfigured: false,
     };
   }

@@ -81,5 +81,23 @@ export function createPaypalRouter(
     asyncHandler(controller.paypalWebhook),
   );
 
+  router.post(
+    "/google-play/verify",
+    authenticate,
+    buyLimit,
+    asyncHandler(controller.verifyGooglePlay),
+  );
+  router.post(
+    "/google-play/restore",
+    authenticate,
+    buyLimit,
+    asyncHandler(controller.restoreGooglePlay),
+  );
+  router.post(
+    "/google-play/rtdn",
+    webhookLimit,
+    asyncHandler(controller.googlePlayRtdn),
+  );
+
   return router;
 }

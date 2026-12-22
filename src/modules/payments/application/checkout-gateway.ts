@@ -10,7 +10,7 @@ export function isIndiaCountry(country: string | null | undefined): boolean {
   return normalized === "india" || normalized === "in";
 }
 
-export type CheckoutGateway = "RAZORPAY" | "PAYPAL";
+export type CheckoutGateway = "RAZORPAY" | "PAYPAL" | "GOOGLE_PLAY";
 
 export type CheckoutCurrencyResolution = {
   gateway: CheckoutGateway;

@@ -50,6 +50,42 @@ export const capturePaypalSchema = z
     { message: "paypalOrderId required" },
   );
 
+export const checkoutOptionsQuerySchema = z.object({
+  platform: z.enum(["android", "web"]).optional(),
+});
+
+export const verifyGooglePlaySchema = z
+  .object({
+    productId: z.string().trim().min(1).max(128),
+    purchaseToken: z.string().trim().min(8).max(4096),
+    packageName: z.string().trim().min(3).max(160),
+    orderId: z.string().trim().min(1).max(128).optional(),
+    basePlanId: z.string().trim().min(1).max(128).optional(),
+    kind: z.enum(["POINT_PACK", "PREMIUM", "VERIFIED_BADGE"]).optional(),
+    packId: z.uuid().optional(),
+    planId: z.uuid().optional(),
+    billingCycle: z.enum(["MONTHLY", "YEARLY", "ONE_TIME"]).optional(),
+  })
+  .strict();
+
+export const restoreGooglePlaySchema = z
+  .object({
+    purchases: z
+      .array(
+        z
+          .object({
+            productId: z.string().trim().min(1).max(128),
+            purchaseToken: z.string().trim().min(8).max(4096),
+            packageName: z.string().trim().min(3).max(160),
+            orderId: z.string().trim().min(1).max(128).optional(),
+            basePlanId: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict(),
+      )
+      .max(50),
+  })
+  .strict();
+
 export const markCheckoutSchema = z
   .object({
     paypalOrderId: z.string().trim().min(1).max(64).optional(),

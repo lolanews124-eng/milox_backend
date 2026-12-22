@@ -196,6 +196,25 @@ const envSchema = z
       .int()
       .positive()
       .default(2_000),
+    /** Google Play Billing (Android) — Developer API verification & Pub/Sub RTDN. */
+    GOOGLE_PLAY_BILLING_ENABLED: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((value) => value === "true"),
+    GOOGLE_PLAY_PACKAGE_NAME: z
+      .string()
+      .trim()
+      .min(1)
+      .default("com.milox.milox_mobile"),
+    GOOGLE_PLAY_SERVICE_ACCOUNT_PATH: z.string().default(""),
+    GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: z.string().default(""),
+    GOOGLE_PLAY_RTDN_AUDIENCE: z.string().default(""),
+    GOOGLE_PLAY_RTDN_SERVICE_ACCOUNT_EMAIL: z.string().default(""),
+    GOOGLE_PLAY_VOIDED_SYNC_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(1_800_000),
   })
   .superRefine((environment, context) => {
     if (
