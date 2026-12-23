@@ -618,11 +618,15 @@ export class ReelService {
   }
 
   private present(reel: ReelRecord): object {
+    const isApproved = reel.status === "APPROVED";
     return {
       id: reel.id,
       caption: reel.caption,
-      mediaUrl: this.mediaUrl(reel.mediaAssetId),
-      posterUrl: reel.posterMediaId ? this.mediaUrl(reel.posterMediaId) : null,
+      mediaUrl: isApproved ? this.mediaUrl(reel.mediaAssetId) : null,
+      posterUrl:
+        isApproved && reel.posterMediaId
+          ? this.mediaUrl(reel.posterMediaId)
+          : null,
       durationMs: reel.durationMs,
       likeCount: reel.likeCount,
       commentCount: reel.commentCount,

@@ -686,20 +686,7 @@ export class AdminService {
         for (const { mediaAsset } of attachments) {
           if (!mediaAsset.storageKey.startsWith("private/")) continue;
           const nextKey = `public/${mediaAsset.storageKey.slice("private/".length)}`;
-          const fromPath = path.resolve(root, mediaAsset.storageKey);
-          const toPath = path.resolve(root, nextKey);
-          if (
-            fromPath.startsWith(`${root}${path.sep}`) &&
-            toPath.startsWith(`${root}${path.sep}`)
-          ) {
-            await mkdir(path.dirname(toPath), { recursive: true });
-            try {
-              await rename(fromPath, toPath);
-            } catch {
-              await copyFile(fromPath, toPath);
-              await unlink(fromPath).catch(() => undefined);
-            }
-          }
+          await moveMediaBetweenRoots(root, mediaAsset.storageKey, nextKey);
           await this.database.mediaAsset.updateMany({
             where: { id: mediaAsset.id },
             data: { storageKey: nextKey, visibility: "PUBLIC" },
@@ -839,12 +826,69 @@ export class AdminService {
       if (!reel) {
         throw new AppError("NOT_FOUND", "Reel not found", 404);
       }
+      await this.syncReelMediaVisibility(
+        [reel.mediaAssetId, ...(reel.posterMediaId ? [reel.posterMediaId] : [])],
+        input.decision,
+        input.reason,
+      );
       return presentAdminReel(reel);
     } catch (error) {
       if (error instanceof AdminHierarchyError) {
         throw new AppError("FORBIDDEN", "Insufficient moderation authority", 403);
       }
       throw error;
+    }
+  }
+
+  private async syncReelMediaVisibility(
+    mediaIds: string[],
+    decision: "APPROVED" | "REJECTED",
+    reason: string | null,
+  ): Promise<void> {
+    if (!this.database || mediaIds.length === 0) return;
+    const assets = await this.database.mediaAsset.findMany({
+      where: { id: { in: mediaIds }, deletedAt: null },
+      select: { id: true, kind: true, storageKey: true, visibility: true },
+    });
+    const root = path.resolve(this.uploadRoot);
+    const now = new Date();
+    for (const asset of assets) {
+      if (asset.kind === "PROFILE_PHOTO" || asset.kind === "COVER_PHOTO") {
+        continue;
+      }
+      if (decision === "APPROVED") {
+        let nextKey = asset.storageKey;
+        if (asset.storageKey.startsWith("private/")) {
+          nextKey = `public/${asset.storageKey.slice("private/".length)}`;
+          await moveMediaBetweenRoots(root, asset.storageKey, nextKey);
+        }
+        await this.database.mediaAsset.updateMany({
+          where: { id: asset.id },
+          data: {
+            storageKey: nextKey,
+            visibility: "PUBLIC",
+            moderationState: "APPROVED",
+            moderationReason: null,
+            moderatedAt: now,
+          },
+        });
+      } else {
+        let nextKey = asset.storageKey;
+        if (asset.storageKey.startsWith("public/")) {
+          nextKey = `private/${asset.storageKey.slice("public/".length)}`;
+          await moveMediaBetweenRoots(root, asset.storageKey, nextKey);
+        }
+        await this.database.mediaAsset.updateMany({
+          where: { id: asset.id },
+          data: {
+            storageKey: nextKey,
+            visibility: "PRIVATE",
+            moderationState: "REJECTED",
+            moderationReason: reason ? `reel:rejected:${reason}` : "reel:rejected",
+            moderatedAt: now,
+          },
+        });
+      }
     }
   }
 
@@ -2658,6 +2702,38 @@ function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
   );
+}
+
+async function moveMediaBetweenRoots(
+  root: string,
+  fromStorageKey: string,
+  toStorageKey: string,
+): Promise<void> {
+  const fromPath = path.resolve(root, fromStorageKey);
+  const toPath = path.resolve(root, toStorageKey);
+  if (
+    !fromPath.startsWith(`${root}${path.sep}`) ||
+    !toPath.startsWith(`${root}${path.sep}`)
+  ) {
+    return;
+  }
+  await mkdir(path.dirname(toPath), { recursive: true });
+  try {
+    await rename(fromPath, toPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return;
+    }
+    try {
+      await copyFile(fromPath, toPath);
+      await unlink(fromPath).catch(() => undefined);
+    } catch (copyError) {
+      if ((copyError as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return;
+      }
+      throw copyError;
+    }
+  }
 }
 
 async function unlinkMediaFile(

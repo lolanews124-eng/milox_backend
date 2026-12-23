@@ -520,6 +520,7 @@ export class AdminController {
   listReels = async (request: Request, response: Response): Promise<void> => {
     const query = adminReelQuerySchema.parse(request.query);
     const data = await this.admin.listReels(query);
+    response.setHeader("Cache-Control", "private, no-store");
     response.status(200).json(success(request, data));
   };
 

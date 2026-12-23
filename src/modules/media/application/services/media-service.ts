@@ -421,13 +421,13 @@ export class MediaService {
   }
 
   /**
-   * Stores an already-playable MP4. No transcode — the file is public as soon
-   * as this returns.
+   * Stores an already-playable MP4 in private storage until manual admin reel
+   * approval promotes it to public.
    */
   async uploadReelVideo(
     ownerUserId: string,
     tempPath: string,
-  ): Promise<{ id: string; url: string; byteSize: number }> {
+  ): Promise<{ id: string; url: string | null; byteSize: number }> {
     const info = await stat(tempPath);
     if (info.size <= 0 || info.size > MAX_VIDEO_BYTES) {
       throw new AppError(
@@ -439,7 +439,7 @@ export class MediaService {
     await assertMp4(tempPath);
 
     const id = randomUUID();
-    const storageKey = `public/reels/${id}.mp4`;
+    const storageKey = `private/reels/${id}.mp4`;
     const absolutePath = path.resolve(this.config.UPLOAD_ROOT, storageKey);
     await mkdir(path.dirname(absolutePath), { recursive: true });
     await moveFile(tempPath, absolutePath);
@@ -449,7 +449,7 @@ export class MediaService {
         id,
         ownerUserId,
         kind: MediaKind.REEL_VIDEO,
-        visibility: MediaVisibility.PUBLIC,
+        visibility: MediaVisibility.PRIVATE,
         storageKey,
         mimeType: "video/mp4",
         byteSize: info.size,
@@ -459,7 +459,7 @@ export class MediaService {
       });
       return {
         id: record.id,
-        url: publicMediaUrl(this.config.API_PUBLIC_URL, record.id),
+        url: null,
         byteSize: record.byteSize,
       };
     } catch (error: unknown) {

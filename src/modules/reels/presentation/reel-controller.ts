@@ -97,6 +97,7 @@ export class ReelController {
       latest: query.scope === "friends" || query.order === "latest",
       ...(query.cursor ? { cursor: query.cursor } : {}),
     });
+    response.setHeader("Cache-Control", "private, no-store");
     response.status(200).json({
       ...success(request, { items: page.items }),
       meta: {
@@ -142,6 +143,7 @@ export class ReelController {
       limit: query.limit,
       ...(query.cursor ? { cursor: query.cursor } : {}),
     });
+    response.setHeader("Cache-Control", "private, no-store");
     response.status(200).json({
       ...success(request, { items: page.items }),
       meta: {
@@ -174,6 +176,7 @@ export class ReelController {
   one = async (request: Request, response: Response): Promise<void> => {
     const { reelId } = reelIdSchema.parse(request.params);
     const reel = await this.reels.get(reelId, requireUser(request));
+    response.setHeader("Cache-Control", "private, no-store");
     response.status(200).json(success(request, reel));
   };
 

@@ -3,8 +3,10 @@ import {
   InterestStatus,
   MatchStatus,
   MediaKind,
+  MediaVisibility,
   OutboxStatus,
   ReelReviewStatus,
+  UgcModerationState,
   UserStatus,
   type Prisma,
   type PrismaClient,
@@ -677,7 +679,10 @@ export class PrismaReelRepository implements ReelRepository {
           id: mediaId,
           ownerUserId: authorId,
           deletedAt: null,
-          visibility: "PUBLIC",
+          visibility: {
+            in: [MediaVisibility.PUBLIC, MediaVisibility.PRIVATE],
+          },
+          moderationState: { not: UgcModerationState.REJECTED },
           kind: {
             in: [
               MediaKind.POST_IMAGE,
@@ -685,6 +690,11 @@ export class PrismaReelRepository implements ReelRepository {
               MediaKind.PROFILE_PHOTO,
             ],
           },
+          postMedia: { none: {} },
+          stories: { none: {} },
+          reelPoster: null,
+          usedAsProfilePhoto: null,
+          usedAsCoverPhoto: null,
         },
         select: { id: true },
       })
