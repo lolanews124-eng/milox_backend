@@ -110,6 +110,36 @@ function createFakeStore() {
         isActive: true,
       },
     },
+    {
+      id: "price-plus-yearly",
+      planId: "plan-plus",
+      billingCycle: PremiumBillingCycle.YEARLY,
+      priceCents: 1990,
+      durationDays: 365,
+      isActive: true,
+      googlePlayProductId: "milox_plus",
+      googlePlayBasePlanId: "yearly",
+      googlePlayProductType: GooglePlayProductType.SUBSCRIPTION_PREPAID,
+      plan: {
+        id: "plan-plus",
+        code: "MILOX_PLUS",
+        tier: "PLUS",
+        name: "Milox Plus",
+        badgeLabel: "Plus",
+        durationDays: 365,
+        currency: "USD",
+        grantVerifiedBadge: false,
+        adsFree: true,
+        houseAdsFree: false,
+        profileViews: true,
+        discoverBoost: 1,
+        dailyInterestLimit: 30,
+        interstitialAdsFree: true,
+        directMessageEnabled: false,
+        unlimitedMessaging: false,
+        isActive: true,
+      },
+    },
   ];
 
   const badgeProduct = {
@@ -626,5 +656,44 @@ describe("Google Play Billing verification, policy gating, lifecycle & admin vis
     expect(store.users.get("user-1")?.isVerifiedBadge).toBe(true);
     expect(store.badgeOrders[0]?.status).toBe(VerifiedBadgeOrderStatus.COMPLETED);
     expect(gateway.acknowledgeProductPurchase).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores a yearly prepaid subscription cleanly even when basePlanId is omitted", async () => {
+    const store = createFakeStore();
+    const yearlyExpiry = new Date(Date.now() + 365 * 86_400_000).toISOString();
+    const gateway = createMockGateway({
+      getSubscriptionPurchaseV2: vi.fn(async () => ({
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        latestOrderId: "GPA.SUB.YEARLY.1",
+        acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: "user-1" },
+        lineItems: [
+          {
+            productId: "milox_plus",
+            expiryTime: yearlyExpiry,
+            prepaidPlan: {},
+            offerDetails: { basePlanId: "yearly" },
+          },
+        ],
+      })),
+    });
+    const gpService = new GooglePlayService(
+      store.db,
+      makeConfig(),
+      gateway,
+      new VerifiedBadgeService(store.db),
+    );
+
+    const restored = await gpService.restorePurchases("user-1", [
+      {
+        productId: "milox_plus",
+        purchaseToken: "sub-yearly-restore-tok",
+        packageName: "com.milox.milox_mobile",
+      },
+    ]);
+    expect(restored.items[0]?.fulfilled).toBe(true);
+    expect(store.subscriptions[0]?.billingCycle).toBe(PremiumBillingCycle.YEARLY);
+    expect(store.subscriptions[0]?.planPriceId).toBe("price-plus-yearly");
+    expect(gateway.acknowledgeSubscriptionPurchase).toHaveBeenCalledTimes(1);
   });
 });

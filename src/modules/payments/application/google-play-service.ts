@@ -783,13 +783,29 @@ export class GooglePlayService {
       );
     }
 
+    let resolvedCatalog = catalog;
+    if (!input.basePlanId && !input.billingCycle && !input.planId) {
+      const inferredBasePlanId = remote.lineItems
+        ?.find((li) => li.productId === resolvedCatalog.productId)
+        ?.offerDetails?.basePlanId?.trim();
+      if (inferredBasePlanId && inferredBasePlanId !== resolvedCatalog.basePlanId) {
+        const reResolved = await this.resolveCatalogItem({
+          ...input,
+          basePlanId: inferredBasePlanId,
+        });
+        if (reResolved.kind === "PREMIUM") {
+          resolvedCatalog = reResolved;
+        }
+      }
+    }
+
     const matchedLine: GooglePlaySubscriptionLineItem | undefined =
       remote.lineItems?.find((li) => {
-        if (li.productId !== catalog.productId) return false;
+        if (li.productId !== resolvedCatalog.productId) return false;
         if (
-          catalog.basePlanId &&
+          resolvedCatalog.basePlanId &&
           li.offerDetails?.basePlanId &&
-          li.offerDetails.basePlanId !== catalog.basePlanId
+          li.offerDetails.basePlanId !== resolvedCatalog.basePlanId
         ) {
           return false;
         }
@@ -821,7 +837,7 @@ export class GooglePlayService {
 
     const subState = remote.subscriptionState ?? "SUBSCRIPTION_STATE_UNSPECIFIED";
     if (subState === "SUBSCRIPTION_STATE_PENDING") {
-      await this.upsertPendingPurchase(userId, input, tokenHash, catalog, {
+      await this.upsertPendingPurchase(userId, input, tokenHash, resolvedCatalog, {
         orderId,
         purchaseStateRaw: 2,
         acknowledgementState: remote.acknowledgementState ?? "PENDING",
@@ -834,8 +850,8 @@ export class GooglePlayService {
         pending: true,
         status: "PENDING",
         provider: "GOOGLE_PLAY",
-        productId: catalog.productId,
-        kind: catalog.kind,
+        productId: resolvedCatalog.productId,
+        kind: resolvedCatalog.kind,
         orderId,
         message: "Subscription payment is pending confirmation from Google Play.",
       };
@@ -850,7 +866,7 @@ export class GooglePlayService {
         expiryTime > new Date());
 
     if (!isActiveState) {
-      await this.markFailedOrCanceled(userId, input, tokenHash, catalog, {
+      await this.markFailedOrCanceled(userId, input, tokenHash, resolvedCatalog, {
         orderId,
         status:
           subState === "SUBSCRIPTION_STATE_EXPIRED"
@@ -866,10 +882,10 @@ export class GooglePlayService {
     }
 
     const parsedPrice = parseMicrosPrice(matchedLine.autoRenewingPlan?.recurringPrice);
-    const amountMinor = parsedPrice?.amountMinor ?? catalog.catalogAmountMinor;
-    const currency = parsedPrice?.currency ?? catalog.catalogCurrency;
+    const amountMinor = parsedPrice?.amountMinor ?? resolvedCatalog.catalogAmountMinor;
+    const currency = parsedPrice?.currency ?? resolvedCatalog.catalogCurrency;
     const autoRenewing = Boolean(matchedLine.autoRenewingPlan?.autoRenewEnabled);
-    const effectiveExpiry = this.computeEntitlementExpiry(catalog, expiryTime);
+    const effectiveExpiry = this.computeEntitlementExpiry(resolvedCatalog, expiryTime);
 
     const { record, alreadyFulfilled } = await this.fulfillPurchaseInTx({
       userId,
@@ -878,7 +894,7 @@ export class GooglePlayService {
       packageName: input.packageName,
       orderId,
       obfuscatedAccountId: extAccountId ?? null,
-      catalog,
+      catalog: resolvedCatalog,
       purchaseStateRaw: 0,
       acknowledgementState: remote.acknowledgementState ?? "UNACKNOWLEDGED",
       consumptionState: null,
@@ -892,7 +908,7 @@ export class GooglePlayService {
         subscriptionState: subState,
         testPurchase: Boolean(remote.testPurchase),
         isPrepaid: Boolean(matchedLine.prepaidPlan),
-        basePlanId: matchedLine.offerDetails?.basePlanId ?? catalog.basePlanId,
+        basePlanId: matchedLine.offerDetails?.basePlanId ?? resolvedCatalog.basePlanId,
       },
     });
 
@@ -902,7 +918,7 @@ export class GooglePlayService {
     ) {
       await this.gateway.acknowledgeSubscriptionPurchase(
         input.packageName,
-        catalog.productId,
+        resolvedCatalog.productId,
         input.purchaseToken,
       );
       await this.database.googlePlayPurchase.update({
@@ -922,8 +938,8 @@ export class GooglePlayService {
       status: "PURCHASED",
       provider: "GOOGLE_PLAY",
       purchaseId: record.id,
-      productId: catalog.productId,
-      kind: catalog.kind,
+      productId: resolvedCatalog.productId,
+      kind: resolvedCatalog.kind,
       orderId: record.orderId,
       entitlementExpiresAt: record.entitlementExpiresAt?.toISOString() ?? null,
     };
