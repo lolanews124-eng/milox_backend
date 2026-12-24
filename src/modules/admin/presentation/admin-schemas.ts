@@ -401,6 +401,7 @@ export const createPremiumPlanSchema = z
     dailyInterestLimit: z.coerce.number().int().min(1).max(9999).default(30),
     interstitialAdsFree: z.boolean().default(true),
     directMessageEnabled: z.boolean().default(false),
+    includedPoints: z.coerce.number().int().min(0).max(10_000_000).default(0),
     unlimitedMessaging: z.boolean().default(false),
     prices: z.array(premiumPlanPriceSchema).length(3).optional(),
   })
@@ -424,6 +425,7 @@ export const updatePremiumPlanSchema = z
     dailyInterestLimit: z.coerce.number().int().min(1).max(9999).optional(),
     interstitialAdsFree: z.boolean().optional(),
     directMessageEnabled: z.boolean().optional(),
+    includedPoints: z.coerce.number().int().min(0).max(10_000_000).optional(),
     unlimitedMessaging: z.boolean().optional(),
     prices: z.array(premiumPlanPriceSchema).min(1).max(3).optional(),
   })
@@ -900,23 +902,34 @@ export const adminPointPurchaseRateIdParamSchema = z.object({
 
 export const createPointPurchaseRateSchema = z
   .object({
-    currency: z.enum(["USD", "INR"]).default("USD"),
+    currency: z.enum(["USD", "INR"]).default("INR"),
     amountMinor: z.coerce.number().int().min(1).max(100_000_000),
-    points: z.coerce.number().int().min(1).max(10_000_000),
+    basePoints: z.coerce.number().int().min(1).max(10_000_000).optional(),
+    bonusPoints: z.coerce.number().int().min(0).max(10_000_000).default(0),
+    points: z.coerce.number().int().min(1).max(10_000_000).optional(),
     label: z.string().trim().min(1).max(120).optional(),
     isActive: z.boolean().optional(),
     sortOrder: z.coerce.number().int().min(0).max(10_000).optional(),
+    googlePlayProductId: z.string().trim().min(1).max(128).nullable().optional(),
+    googlePlayEligible: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.basePoints !== undefined || v.points !== undefined, {
+    message: "basePoints or points is required",
+  });
 
 export const updatePointPurchaseRateSchema = z
   .object({
     currency: z.enum(["USD", "INR"]).optional(),
     amountMinor: z.coerce.number().int().min(1).max(100_000_000).optional(),
+    basePoints: z.coerce.number().int().min(1).max(10_000_000).optional(),
+    bonusPoints: z.coerce.number().int().min(0).max(10_000_000).optional(),
     points: z.coerce.number().int().min(1).max(10_000_000).optional(),
     label: z.string().trim().min(1).max(120).nullable().optional(),
     isActive: z.boolean().optional(),
     sortOrder: z.coerce.number().int().min(0).max(10_000).optional(),
+    googlePlayProductId: z.string().trim().min(1).max(128).nullable().optional(),
+    googlePlayEligible: z.boolean().optional(),
   })
   .strict();
 

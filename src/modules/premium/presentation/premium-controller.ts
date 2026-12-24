@@ -45,6 +45,7 @@ export class PremiumController {
         dailyInterestLimit: true,
         interstitialAdsFree: true,
         directMessageEnabled: true,
+        includedPoints: true,
         unlimitedMessaging: true,
         prices: {
           where: { isActive: true },
@@ -110,10 +111,8 @@ export class PremiumController {
             priceCents: convert(plan.priceCents),
             baseCurrency: plan.currency,
             basePriceCents: plan.priceCents,
-            dailyInterestLimit:
-              plan.dailyInterestLimit >= 9999
-                ? "unlimited"
-                : plan.dailyInterestLimit,
+            includedPoints: plan.includedPoints,
+            dailyInterestLimit: plan.dailyInterestLimit,
             prices: plan.prices.map((price) => ({
               billingCycle: price.billingCycle,
               priceCents: convert(price.priceCents),

@@ -193,6 +193,7 @@ enum WalletTransactionType {
   STREAK_MILESTONE
   POINTS_TRANSFER_OUT
   POINTS_TRANSFER_IN
+  SUBSCRIPTION_POINTS
 }
 
 enum PointTransferRequestStatus {
@@ -1673,6 +1674,8 @@ model PremiumPlan {
   interstitialAdsFree  Boolean @default(true)
   /// Send chat messages without sending interest first.
   directMessageEnabled Boolean @default(false)
+  /// Included Milox Points credited once per verified subscription purchase.
+  includedPoints       Int     @default(0)
   /// Bypass the free lifetime message cap (separate messaging plan).
   unlimitedMessaging   Boolean @default(false)
   incognitoBrowse      Boolean @default(false)
@@ -1746,11 +1749,11 @@ model VerifiedBadgeProduct {
   description          String?  @db.VarChar(1000)
   currency             String   @default("INR") @db.Char(3)
   /// Fiat price in minor units (paise/cents). 0 disables cash / manual checkout.
-  priceCents           Int      @default(19900)
+  priceCents           Int      @default(29900)
   /// Wallet points price. 0 disables points checkout.
   pricePoints          Int      @default(0)
   /// 0 = lifetime until admin revokes.
-  durationDays         Int      @default(365)
+  durationDays         Int      @default(0)
   /// Shown to users for UPI / bank transfer before they submit a manual order.
   paymentInstructions  String?                @db.VarChar(2000)
   googlePlayProductId  String?                @db.VarChar(128)
@@ -2005,6 +2008,7 @@ model PaypalCheckout {
   planId           String?              @db.Uuid
   planPriceId      String?              @db.Uuid
   billingCycle     PremiumBillingCycle?
+  pointsCredited   Int?
   fulfilledAt      DateTime?
   createdAt        DateTime             @default(now())
   updatedAt        DateTime             @updatedAt
@@ -2023,6 +2027,8 @@ model PointPurchaseRate {
   currency            String   @default("USD") @db.VarChar(3)
   /// Price in USD cents (PayPal).
   amountMinor         Int
+  basePoints          Int      @default(0)
+  bonusPoints         Int      @default(0)
   points              Int
   label               String?  @db.VarChar(120)
   isActive            Boolean  @default(true)

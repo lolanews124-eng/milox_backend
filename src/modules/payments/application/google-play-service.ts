@@ -55,6 +55,8 @@ type ResolvedCatalogItem =
       productType: GooglePlayProductType;
       planId: string;
       planPriceId: string;
+      planName: string;
+      includedPoints: number;
       billingCycle: PremiumBillingCycle;
       durationDays: number;
       grantVerifiedBadge: boolean;
@@ -941,6 +943,7 @@ export class GooglePlayService {
       productId: resolvedCatalog.productId,
       kind: resolvedCatalog.kind,
       orderId: record.orderId,
+      pointsCredited: record.pointsCredited,
       entitlementExpiresAt: record.entitlementExpiresAt?.toISOString() ?? null,
     };
   }
@@ -1108,6 +1111,27 @@ export class GooglePlayService {
               cancelledAt: params.isCanceledState ? now : null,
             },
           });
+        }
+
+        if (!purchase.fulfilledAt && params.catalog.includedPoints > 0) {
+          try {
+            await creditWallet(tx, {
+              userId: params.userId,
+              amount: params.catalog.includedPoints,
+              type: WalletTransactionType.SUBSCRIPTION_POINTS,
+              idempotencyKey: `sub-points:gplay:${purchase.id}`,
+              referenceType: "subscription_purchase",
+              referenceId: purchase.id,
+              description: `${params.catalog.planName} (+${params.catalog.includedPoints} Milox Points)`,
+            });
+          } catch (error) {
+            const duplicate =
+              error instanceof Error &&
+              "code" in error &&
+              (error as { code?: string }).code === "P2002";
+            if (!duplicate) throw error;
+          }
+          pointsCredited = params.catalog.includedPoints;
         }
 
         if (params.catalog.grantVerifiedBadge) {
@@ -1309,7 +1333,9 @@ export class GooglePlayService {
         plan: {
           select: {
             id: true,
+            name: true,
             currency: true,
+            includedPoints: true,
             grantVerifiedBadge: true,
             unlimitedMessaging: true,
           },
@@ -1340,6 +1366,8 @@ export class GooglePlayService {
             : GooglePlayProductType.SUBSCRIPTION_PREPAID),
         planId: matched.planId,
         planPriceId: matched.id,
+        planName: matched.plan.name ?? input.productId,
+        includedPoints: matched.plan.includedPoints ?? 0,
         billingCycle: matched.billingCycle,
         durationDays: matched.durationDays,
         grantVerifiedBadge: matched.plan.grantVerifiedBadge,

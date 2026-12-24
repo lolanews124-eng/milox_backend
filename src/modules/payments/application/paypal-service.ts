@@ -319,6 +319,7 @@ export class PaypalService {
         409,
       );
     }
+    await this.verifiedBadge.assertNotLifetimeVerified(userId);
     const charged = toCharge(product.priceCents, product.currency);
     return {
       kind: PaypalCheckoutKind.VERIFIED_BADGE,
@@ -347,6 +348,8 @@ export class PaypalService {
         return checkout;
       }
 
+      let pointsCredited: number | null = checkout.pointsCredited ?? null;
+
       if (checkout.kind === PaypalCheckoutKind.POINT_PACK && checkout.packId) {
         const pack = await tx.pointPurchaseRate.findUnique({
           where: { id: checkout.packId },
@@ -371,6 +374,7 @@ export class PaypalService {
             (error as { code?: string }).code === "P2002";
           if (!duplicate) throw error;
         }
+        pointsCredited = pack.points;
       } else if (
         checkout.kind === PaypalCheckoutKind.PREMIUM &&
         checkout.planId &&
@@ -405,6 +409,26 @@ export class PaypalService {
             endsAt,
           },
         });
+        if (plan.includedPoints > 0) {
+          try {
+            await creditWallet(tx, {
+              userId: checkout.userId,
+              amount: plan.includedPoints,
+              type: WalletTransactionType.SUBSCRIPTION_POINTS,
+              idempotencyKey: `sub-points:checkout:${checkout.id}`,
+              referenceType: "subscription_checkout",
+              referenceId: checkout.id,
+              description: `${plan.name} (+${plan.includedPoints} Milox Points)`,
+            });
+          } catch (error) {
+            const duplicate =
+              error instanceof Error &&
+              "code" in error &&
+              (error as { code?: string }).code === "P2002";
+            if (!duplicate) throw error;
+          }
+          pointsCredited = plan.includedPoints;
+        }
         if (plan.grantVerifiedBadge) {
           await tx.user.update({
             where: { id: checkout.userId },
@@ -439,6 +463,7 @@ export class PaypalService {
         data: {
           status: PaypalCheckoutStatus.COMPLETED,
           paypalCaptureId: captureId,
+          pointsCredited,
           fulfilledAt: new Date(),
         },
       });

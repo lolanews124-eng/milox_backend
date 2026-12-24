@@ -356,6 +356,7 @@ export interface AdminPremiumPlanRecord {
   dailyInterestLimit: number;
   interstitialAdsFree: boolean;
   directMessageEnabled: boolean;
+  includedPoints: number;
   unlimitedMessaging: boolean;
   isActive: boolean;
   prices: AdminPlanPriceRecord[];
@@ -802,10 +803,10 @@ export function presentAdminPremiumPlan(plan: AdminPremiumPlanRecord): object {
     profileViews: plan.profileViews,
     discoverBoost: plan.discoverBoost,
     grantVerifiedBadge: plan.grantVerifiedBadge,
-    dailyInterestLimit:
-      plan.dailyInterestLimit >= 9999 ? "unlimited" : plan.dailyInterestLimit,
+    dailyInterestLimit: plan.dailyInterestLimit,
     interstitialAdsFree: plan.interstitialAdsFree,
     directMessageEnabled: plan.directMessageEnabled,
+    includedPoints: plan.includedPoints,
     unlimitedMessaging: plan.unlimitedMessaging,
     isActive: plan.isActive,
     prices: plan.prices.map((price) => ({
@@ -1130,10 +1131,14 @@ export interface AdminPointPurchaseRateRecord {
   id: string;
   currency: string;
   amountMinor: number;
+  basePoints: number;
+  bonusPoints: number;
   points: number;
   label: string | null;
   isActive: boolean;
   sortOrder: number;
+  googlePlayProductId: string | null;
+  googlePlayEligible: boolean;
   updatedById: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -1175,10 +1180,14 @@ export function presentAdminPointPurchaseRate(
     id: rate.id,
     currency: rate.currency,
     amountMinor: rate.amountMinor,
+    basePoints: rate.basePoints,
+    bonusPoints: rate.bonusPoints,
     points: rate.points,
     label: rate.label,
     isActive: rate.isActive,
     sortOrder: rate.sortOrder,
+    googlePlayProductId: rate.googlePlayProductId,
+    googlePlayEligible: rate.googlePlayEligible,
     updatedById: rate.updatedById,
     createdAt: rate.createdAt.toISOString(),
     updatedAt: rate.updatedAt.toISOString(),

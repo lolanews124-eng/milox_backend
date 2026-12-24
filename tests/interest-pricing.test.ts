@@ -24,16 +24,19 @@ describe("interest send pricing", () => {
     expect(freeInterestsRemaining(FREE_ENTITLEMENTS, 12, 10)).toBe(0);
   });
 
-  it("waives cost for premium unlimited plans", () => {
+  it("charges baseCost after free daily grants for both free and premium users (no unlimited waiver)", () => {
     const premium = {
       ...FREE_ENTITLEMENTS,
       isPremium: true,
       tier: "GOLD" as const,
       features: {
         ...FREE_ENTITLEMENTS.features,
-        dailyInterestLimit: 9999,
+        dailyInterestLimit: 0,
       },
     };
-    expect(resolveInterestSendCost(premium, 40, 50, 10)).toBe(0);
+    expect(resolveInterestSendCost(premium, 40, 2, 5)).toBe(0);
+    expect(resolveInterestSendCost(premium, 40, 5, 5)).toBe(40);
+    expect(freeInterestsRemaining(premium, 3, 5)).toBe(2);
+    expect(freeInterestsRemaining(premium, 12, 5)).toBe(0);
   });
 });

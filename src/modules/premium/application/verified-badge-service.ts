@@ -114,9 +114,11 @@ export class VerifiedBadgeService {
         description:
           "Blue tick only — no Elite plan required. Price and duration are set by admins.",
         currency: "INR",
-        priceCents: 19_900,
+        priceCents: 29_900,
         pricePoints: 0,
-        durationDays: 365,
+        durationDays: 0,
+        googlePlayProductId: "milox_verified_lifetime",
+        googlePlayProductType: "NON_CONSUMABLE",
       },
     });
   }
@@ -253,6 +255,8 @@ export class VerifiedBadgeService {
         409,
       );
     }
+
+    await this.assertNotLifetimeVerified(userId);
 
     if (method === VerifiedBadgePaymentMethod.POINTS) {
       try {
@@ -420,6 +424,7 @@ export class VerifiedBadgeService {
     const paymentMethod =
       input.paymentMethod ?? VerifiedBadgePaymentMethod.PAYPAL;
     const run = async (tx: Prisma.TransactionClient) => {
+      await this.assertNotLifetimeVerified(input.userId, tx);
       const expiresAt = this.computeExpiry(
         input.durationDays,
         await this.currentExpiry(tx, input.userId),
@@ -464,6 +469,7 @@ export class VerifiedBadgeService {
     if (existing?.status === VerifiedBadgeOrderStatus.COMPLETED) {
       return existing;
     }
+    await this.assertNotLifetimeVerified(input.userId, tx);
     const expiresAt = this.computeExpiry(
       input.durationDays,
       await this.currentExpiry(tx, input.userId),
@@ -503,11 +509,42 @@ export class VerifiedBadgeService {
     });
   }
 
+  async assertNotLifetimeVerified(
+    userId: string,
+    db: Prisma.TransactionClient | PrismaClient = this.database,
+  ): Promise<void> {
+    const [user, completedLifetimeOrder] = await Promise.all([
+      db.user.findUnique({
+        where: { id: userId },
+        select: { isVerifiedBadge: true, verifiedBadgeExpiresAt: true },
+      }),
+      db.verifiedBadgeOrder.findFirst({
+        where: {
+          userId,
+          status: VerifiedBadgeOrderStatus.COMPLETED,
+          badgeExpiresAt: null,
+        },
+        select: { id: true },
+      }),
+    ]);
+    const hasLifetime =
+      Boolean(completedLifetimeOrder) ||
+      Boolean(user?.isVerifiedBadge && user.verifiedBadgeExpiresAt == null);
+    if (hasLifetime) {
+      throw new AppError(
+        "VERIFIED_BADGE_ALREADY_OWNED",
+        "You already own a lifetime verified badge",
+        409,
+      );
+    }
+  }
+
   private async completePointsPurchase(
     userId: string,
     product: Awaited<ReturnType<VerifiedBadgeService["getOrCreateProduct"]>>,
   ) {
     return this.database.$transaction(async (tx) => {
+      await this.assertNotLifetimeVerified(userId, tx);
       const order = await tx.verifiedBadgeOrder.create({
         data: {
           userId,

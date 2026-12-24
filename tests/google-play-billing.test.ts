@@ -98,6 +98,7 @@ function createFakeStore() {
         badgeLabel: "Plus",
         durationDays: 30,
         currency: "USD",
+        includedPoints: 1000,
         grantVerifiedBadge: false,
         adsFree: true,
         houseAdsFree: false,
@@ -128,6 +129,7 @@ function createFakeStore() {
         badgeLabel: "Plus",
         durationDays: 365,
         currency: "USD",
+        includedPoints: 1000,
         grantVerifiedBadge: false,
         adsFree: true,
         houseAdsFree: false,
@@ -366,20 +368,23 @@ function createMockGateway(overrides: Partial<GooglePlayBillingGateway> = {}): G
     }),
     acknowledgeProductPurchase: vi.fn(async () => undefined),
     consumeProductPurchase: vi.fn(async () => undefined),
-    getSubscriptionPurchaseV2: vi.fn(async (_pkg, token) => ({
-      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
-      latestOrderId: `GPA.SUB.${sha256(token).slice(0, 8)}`,
-      acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
-      externalAccountIdentifiers: { obfuscatedExternalAccountId: "user-1" },
-      lineItems: [
-        {
-          productId: "milox_plus",
-          expiryTime: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-          prepaidPlan: {},
-          offerDetails: { basePlanId: "monthly" },
-        },
-      ],
-    })),
+    getSubscriptionPurchaseV2: vi.fn(async (_pkg, token) => {
+      const fixedExpiry = new Date(Date.UTC(2030, 0, 1)).toISOString();
+      return {
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        latestOrderId: `GPA.SUB.${sha256(token).slice(0, 8)}`,
+        acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: "user-1" },
+        lineItems: [
+          {
+            productId: "milox_plus",
+            expiryTime: fixedExpiry,
+            prepaidPlan: {},
+            offerDetails: { basePlanId: "monthly" },
+          },
+        ],
+      };
+    }),
     acknowledgeSubscriptionPurchase: vi.fn(async () => undefined),
     listVoidedPurchases: vi.fn(async () => []),
     verifyPubSubOidcToken: vi.fn(async (authHeader) => {
@@ -539,9 +544,25 @@ describe("Google Play Billing verification, policy gating, lifecycle & admin vis
       kind: "PREMIUM",
     });
     expect(sub.fulfilled).toBe(true);
+    expect(sub.pointsCredited).toBe(1000);
+    expect(store.wallets.get("user-1")?.balance).toBe(1100);
     expect(store.subscriptions[0]?.status).toBe(SubscriptionStatus.ACTIVE);
     expect(store.subscriptions[0]?.paymentProvider).toBe(PaymentGateway.GOOGLE_PLAY);
     expect(gateway.acknowledgeSubscriptionPurchase).toHaveBeenCalledTimes(1);
+
+    // Re-verifying the same purchase token does NOT double-credit included points
+    const subReplay = await gpService.verifyAndFulfill("user-1", {
+      productId: "milox_plus",
+      basePlanId: "monthly",
+      purchaseToken: "sub-tok-1",
+      packageName: "com.milox.milox_mobile",
+      kind: "PREMIUM",
+    });
+    expect(subReplay.alreadyFulfilled).toBe(true);
+    expect(store.wallets.get("user-1")?.balance).toBe(1100);
+
+    // Reset wallet balance before testing refund clawback below
+    store.wallets.get("user-1")!.balance = 100;
 
     // Unverified webhook rejected
     await expect(

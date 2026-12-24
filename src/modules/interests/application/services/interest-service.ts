@@ -55,12 +55,10 @@ export class InterestService {
       senderId,
       this.config.INTEREST_DAILY_LIMIT,
     );
-    // Hard daily send cap removed for everyone: free grants then points, unlimited.
-    // Keep plan entitlement limits only for pricing (premium/unlimited still waive cost).
+    // Users get freeDailyGrants free interests per day, then pay Milox Points.
+    // Subscriptions grant included points up front instead of waiving point cost.
     const dailyLimit = 9999;
-    const waiveCost =
-      entitlements.isPremium ||
-      hasUnlimitedInterests(entitlements.features.dailyInterestLimit);
+    const waiveCost = false;
     const freeDailyGrants = await getFreeDailyInterestGrants(this.database);
     try {
       const created = await this.repository.create({

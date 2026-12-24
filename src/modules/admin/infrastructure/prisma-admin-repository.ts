@@ -2444,6 +2444,7 @@ export class PrismaAdminRepository implements AdminRepository {
           dailyInterestLimit: data.dailyInterestLimit ?? 30,
           interstitialAdsFree: data.interstitialAdsFree ?? true,
           directMessageEnabled: data.directMessageEnabled ?? false,
+          includedPoints: data.includedPoints ?? 0,
           unlimitedMessaging: data.unlimitedMessaging ?? false,
         },
         select: { id: true },
@@ -2489,6 +2490,7 @@ export class PrismaAdminRepository implements AdminRepository {
           ...(data.dailyInterestLimit !== undefined ? { dailyInterestLimit: data.dailyInterestLimit } : {}),
           ...(data.interstitialAdsFree !== undefined ? { interstitialAdsFree: data.interstitialAdsFree } : {}),
           ...(data.directMessageEnabled !== undefined ? { directMessageEnabled: data.directMessageEnabled } : {}),
+          ...(data.includedPoints !== undefined ? { includedPoints: data.includedPoints } : {}),
           ...(data.unlimitedMessaging !== undefined ? { unlimitedMessaging: data.unlimitedMessaging } : {}),
         },
       });
@@ -4772,10 +4774,15 @@ export class PrismaAdminRepository implements AdminRepository {
         data: {
           currency: data.currency.toUpperCase(),
           amountMinor: data.amountMinor,
-          points: data.points,
+          basePoints: data.basePoints,
+          bonusPoints: data.bonusPoints,
+          points: data.basePoints + data.bonusPoints,
           label: data.label ?? null,
           isActive: data.isActive ?? true,
           sortOrder: data.sortOrder ?? 0,
+          googlePlayProductId: data.googlePlayProductId ?? null,
+          googlePlayEligible:
+            data.googlePlayEligible ?? Boolean(data.googlePlayProductId),
           updatedById: actor.id,
         },
       });
@@ -4785,7 +4792,14 @@ export class PrismaAdminRepository implements AdminRepository {
         "admin.point_rate.created",
         "point_purchase_rate",
         created.id,
-        { currency: created.currency, amountMinor: created.amountMinor, points: created.points },
+        {
+          currency: created.currency,
+          amountMinor: created.amountMinor,
+          basePoints: created.basePoints,
+          bonusPoints: created.bonusPoints,
+          points: created.points,
+          googlePlayProductId: created.googlePlayProductId,
+        },
       );
       return mapPointPurchaseRate(created);
     });
@@ -4800,6 +4814,27 @@ export class PrismaAdminRepository implements AdminRepository {
         where: { id: data.rateId },
       });
       if (!existing) return null;
+      const nextBonus = data.bonusPoints ?? existing.bonusPoints;
+      const nextBase =
+        data.basePoints !== undefined
+          ? data.basePoints
+          : data.points !== undefined && data.bonusPoints === undefined
+            ? Math.max(1, data.points - nextBonus)
+            : existing.basePoints > 0
+              ? existing.basePoints
+              : existing.points;
+      const nextPoints =
+        data.basePoints !== undefined || data.bonusPoints !== undefined
+          ? nextBase + nextBonus
+          : data.points ?? existing.points;
+      const nextSku =
+        data.googlePlayProductId !== undefined
+          ? data.googlePlayProductId
+          : existing.googlePlayProductId;
+      const nextPlayEligible =
+        data.googlePlayEligible !== undefined
+          ? data.googlePlayEligible
+          : existing.googlePlayEligible;
       const updated = await transaction.pointPurchaseRate.update({
         where: { id: data.rateId },
         data: {
@@ -4807,10 +4842,18 @@ export class PrismaAdminRepository implements AdminRepository {
             ? { currency: data.currency.toUpperCase() }
             : {}),
           ...(data.amountMinor !== undefined ? { amountMinor: data.amountMinor } : {}),
-          ...(data.points !== undefined ? { points: data.points } : {}),
+          basePoints: nextBase,
+          bonusPoints: nextBonus,
+          points: nextPoints,
           ...(data.label !== undefined ? { label: data.label } : {}),
           ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
           ...(data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
+          ...(data.googlePlayProductId !== undefined
+            ? { googlePlayProductId: nextSku }
+            : {}),
+          ...(data.googlePlayEligible !== undefined
+            ? { googlePlayEligible: nextPlayEligible }
+            : {}),
           updatedById: actor.id,
         },
       });
@@ -4820,7 +4863,13 @@ export class PrismaAdminRepository implements AdminRepository {
         "admin.point_rate.updated",
         "point_purchase_rate",
         updated.id,
-        {},
+        {
+          amountMinor: updated.amountMinor,
+          basePoints: updated.basePoints,
+          bonusPoints: updated.bonusPoints,
+          points: updated.points,
+          isActive: updated.isActive,
+        },
       );
       return mapPointPurchaseRate(updated);
     });
@@ -4831,22 +4880,31 @@ function mapPointPurchaseRate(row: {
   id: string;
   currency: string;
   amountMinor: number;
+  basePoints: number;
+  bonusPoints: number;
   points: number;
   label: string | null;
   isActive: boolean;
   sortOrder: number;
+  googlePlayProductId: string | null;
+  googlePlayEligible: boolean;
   updatedById: string | null;
   createdAt: Date;
   updatedAt: Date;
 }): AdminPointPurchaseRateRecord {
+  const basePoints = row.basePoints > 0 ? row.basePoints : row.points;
   return {
     id: row.id,
     currency: row.currency,
     amountMinor: row.amountMinor,
+    basePoints,
+    bonusPoints: row.bonusPoints,
     points: row.points,
     label: row.label,
     isActive: row.isActive,
     sortOrder: row.sortOrder,
+    googlePlayProductId: row.googlePlayProductId,
+    googlePlayEligible: row.googlePlayEligible,
     updatedById: row.updatedById,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -5099,6 +5157,7 @@ function premiumPlanSelect() {
     dailyInterestLimit: true,
     interstitialAdsFree: true,
     directMessageEnabled: true,
+    includedPoints: true,
     unlimitedMessaging: true,
     isActive: true,
     createdAt: true,
@@ -5141,6 +5200,7 @@ function mapPremiumPlan(
     dailyInterestLimit: number;
     interstitialAdsFree: boolean;
     directMessageEnabled: boolean;
+    includedPoints: number;
     unlimitedMessaging: boolean;
     isActive: boolean;
     createdAt: Date;
@@ -5169,6 +5229,7 @@ function mapPremiumPlan(
     dailyInterestLimit: plan.dailyInterestLimit,
     interstitialAdsFree: plan.interstitialAdsFree,
     directMessageEnabled: plan.directMessageEnabled,
+    includedPoints: plan.includedPoints,
     unlimitedMessaging: plan.unlimitedMessaging,
     isActive: plan.isActive,
     prices: plan.prices.map((price) => ({

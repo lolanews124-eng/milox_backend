@@ -437,9 +437,13 @@ export class PrismaRewardsRepository implements RewardsRepository {
         id: true,
         currency: true,
         amountMinor: true,
+        basePoints: true,
+        bonusPoints: true,
         points: true,
         label: true,
         sortOrder: true,
+        googlePlayProductId: true,
+        googlePlayEligible: true,
       },
     });
   }

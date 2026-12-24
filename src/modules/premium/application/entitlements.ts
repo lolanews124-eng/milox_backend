@@ -46,17 +46,11 @@ export function interestSendCostForEntitlements(
 }
 
 export function resolveInterestSendCost(
-  entitlements: UserEntitlements,
+  _entitlements: UserEntitlements,
   baseCost: number,
   sentToday: number,
   freeDailyGrants: number,
 ): number {
-  if (hasUnlimitedInterests(entitlements.features.dailyInterestLimit)) {
-    return 0;
-  }
-  if (entitlements.isPremium) {
-    return 0;
-  }
   if (sentToday < freeDailyGrants) {
     return 0;
   }
@@ -64,19 +58,10 @@ export function resolveInterestSendCost(
 }
 
 export function freeInterestsRemaining(
-  entitlements: UserEntitlements,
+  _entitlements: UserEntitlements,
   sentToday: number,
   freeDailyGrants: number,
 ): number {
-  if (hasUnlimitedInterests(entitlements.features.dailyInterestLimit)) {
-    return 9999;
-  }
-  if (entitlements.isPremium) {
-    return Math.max(
-      0,
-      entitlements.features.dailyInterestLimit - sentToday,
-    );
-  }
   return Math.max(0, freeDailyGrants - sentToday);
 }
 

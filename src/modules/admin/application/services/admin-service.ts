@@ -1326,6 +1326,9 @@ export class AdminService {
         ...(input.directMessageEnabled !== undefined
           ? { directMessageEnabled: input.directMessageEnabled }
           : {}),
+        ...(input.includedPoints !== undefined
+          ? { includedPoints: input.includedPoints }
+          : {}),
         ...(input.unlimitedMessaging !== undefined
           ? { unlimitedMessaging: input.unlimitedMessaging }
           : {}),
@@ -2496,22 +2499,37 @@ export class AdminService {
     input: {
       currency: string;
       amountMinor: number;
-      points: number;
+      basePoints?: number | undefined;
+      bonusPoints?: number | undefined;
+      points?: number | undefined;
       label?: string | null | undefined;
       isActive?: boolean | undefined;
       sortOrder?: number | undefined;
+      googlePlayProductId?: string | null | undefined;
+      googlePlayEligible?: boolean | undefined;
     },
   ): Promise<object> {
     try {
+      const bonus = input.bonusPoints ?? 0;
+      const base = input.basePoints ?? Math.max(1, (input.points ?? 1) - bonus);
+      const total = base + bonus;
       const rate = await this.repository.createPointPurchaseRate({
         actorId,
         currency: input.currency === "INR" ? "INR" : "USD",
         amountMinor: input.amountMinor,
-        points: input.points,
+        basePoints: base,
+        bonusPoints: bonus,
+        points: total,
         ...(input.label !== undefined ? { label: input.label } : {}),
         ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
         ...(input.sortOrder !== undefined
           ? { sortOrder: input.sortOrder }
+          : {}),
+        ...(input.googlePlayProductId !== undefined
+          ? { googlePlayProductId: input.googlePlayProductId }
+          : {}),
+        ...(input.googlePlayEligible !== undefined
+          ? { googlePlayEligible: input.googlePlayEligible }
           : {}),
       });
       return presentAdminPointPurchaseRate(rate);
@@ -2529,10 +2547,14 @@ export class AdminService {
     input: {
       currency?: string | undefined;
       amountMinor?: number | undefined;
+      basePoints?: number | undefined;
+      bonusPoints?: number | undefined;
       points?: number | undefined;
       label?: string | null | undefined;
       isActive?: boolean | undefined;
       sortOrder?: number | undefined;
+      googlePlayProductId?: string | null | undefined;
+      googlePlayEligible?: boolean | undefined;
     },
   ): Promise<object> {
     try {
@@ -2545,11 +2567,23 @@ export class AdminService {
         ...(input.amountMinor !== undefined
           ? { amountMinor: input.amountMinor }
           : {}),
+        ...(input.basePoints !== undefined
+          ? { basePoints: input.basePoints }
+          : {}),
+        ...(input.bonusPoints !== undefined
+          ? { bonusPoints: input.bonusPoints }
+          : {}),
         ...(input.points !== undefined ? { points: input.points } : {}),
         ...(input.label !== undefined ? { label: input.label } : {}),
         ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
         ...(input.sortOrder !== undefined
           ? { sortOrder: input.sortOrder }
+          : {}),
+        ...(input.googlePlayProductId !== undefined
+          ? { googlePlayProductId: input.googlePlayProductId }
+          : {}),
+        ...(input.googlePlayEligible !== undefined
+          ? { googlePlayEligible: input.googlePlayEligible }
           : {}),
       });
       if (!rate) {

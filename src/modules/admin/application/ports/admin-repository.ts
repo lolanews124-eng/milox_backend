@@ -181,10 +181,14 @@ export interface CreatePointPurchaseRateData {
   actorId: string;
   currency: string;
   amountMinor: number;
+  basePoints: number;
+  bonusPoints: number;
   points: number;
   label?: string | null;
   isActive?: boolean;
   sortOrder?: number;
+  googlePlayProductId?: string | null;
+  googlePlayEligible?: boolean;
 }
 
 export interface UpdatePointPurchaseRateData {
@@ -192,10 +196,14 @@ export interface UpdatePointPurchaseRateData {
   rateId: string;
   currency?: string;
   amountMinor?: number;
+  basePoints?: number;
+  bonusPoints?: number;
   points?: number;
   label?: string | null;
   isActive?: boolean;
   sortOrder?: number;
+  googlePlayProductId?: string | null;
+  googlePlayEligible?: boolean;
 }
 
 export interface AdminAuditLogQuery extends OffsetPage {
@@ -260,6 +268,7 @@ export interface CreatePremiumPlanData {
   dailyInterestLimit?: number;
   interstitialAdsFree?: boolean;
   directMessageEnabled?: boolean;
+  includedPoints?: number;
   unlimitedMessaging?: boolean;
   prices?: PremiumPlanPriceInput[];
 }
@@ -283,6 +292,7 @@ export interface UpdatePremiumPlanData {
   dailyInterestLimit?: number;
   interstitialAdsFree?: boolean;
   directMessageEnabled?: boolean;
+  includedPoints?: number;
   unlimitedMessaging?: boolean;
   prices?: PremiumPlanPriceInput[];
 }
