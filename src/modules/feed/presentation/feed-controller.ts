@@ -33,14 +33,21 @@ export class FeedController {
       throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
     }
     const query = onlinePeopleQuerySchema.parse(request.query);
-    const items = await this.feeds.listOnlinePeople(
-      request.auth.userId,
-      query.gender ? { genders: query.gender } : undefined,
-    );
+    const page = await this.feeds.getOnlinePeoplePage({
+      viewerId: request.auth.userId,
+      limit: query.limit,
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+    });
     response.status(200).json({
       success: true,
-      data: { items },
-      meta: { requestId: request.requestId },
+      data: { items: page.items },
+      meta: {
+        requestId: request.requestId,
+        pagination: {
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
+        },
+      },
     });
   };
 

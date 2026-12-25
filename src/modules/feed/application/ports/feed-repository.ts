@@ -55,6 +55,11 @@ export interface OnlinePeopleQueryOptions {
   genders?: Gender[];
 }
 
+export interface ViewerOnlineContext {
+  gender: Gender | null;
+  interestSlugs: string[];
+}
+
 export interface FeedRepository {
   getLatest(query: FeedQuery): Promise<FeedPostRecord[]>;
   getFollowing(
@@ -74,6 +79,7 @@ export interface FeedRepository {
     options?: OnlinePeopleQueryOptions,
   ): Promise<PostAuthorViewRecord[]>;
   getViewerGender?(viewerId: string): Promise<Gender | null>;
+  getViewerOnlineContext?(viewerId: string): Promise<ViewerOnlineContext>;
   passProfile(viewerId: string, targetId: string): Promise<void>;
   getPassedProfileIds(viewerId: string): Promise<string[]>;
   userExists(userId: string): Promise<boolean>;

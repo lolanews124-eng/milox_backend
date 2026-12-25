@@ -66,8 +66,6 @@ export const discoverQuerySchema = feedQuerySchema.extend({
   verifiedOnly: optionalBoolQuery(),
 });
 
-export const onlinePeopleQuerySchema = z.object({
-  gender: repeatedQueryParam(genderSchema),
-});
+export const onlinePeopleQuerySchema = feedQuerySchema;
 
 export type DiscoverQuery = z.infer<typeof discoverQuerySchema>;

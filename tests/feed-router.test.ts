@@ -112,19 +112,29 @@ describe("feed HTTP contract", () => {
     expect(response.body.error.code).toBe("VALIDATION_ERROR");
   });
 
-  it("passes explicit gender filters on /feed/online", async () => {
+  it("returns paginated personalized /feed/online without exposing aggregate counts or manual gender override", async () => {
     const repository = createRepository();
     vi.mocked(repository.getOnlinePeople).mockResolvedValue([]);
     const response = await request(createTestApp(repository)).get(
-      "/api/v1/feed/online?gender=FEMALE,NON_BINARY",
+      "/api/v1/feed/online?limit=15&gender=FEMALE",
     );
 
     expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      success: true,
+      data: { items: [] },
+      meta: {
+        requestId: expect.any(String),
+        pagination: { nextCursor: null, hasMore: false },
+      },
+    });
+    expect(response.body.data).not.toHaveProperty("total");
+    expect(response.body.data).not.toHaveProperty("onlineCount");
     expect(repository.getOnlinePeople).toHaveBeenCalledWith(
       "8b4dd0d9-7a0d-4d75-a4ad-cb1ca37924e9",
       expect.any(Date),
       expect.any(Array),
-      { genders: ["FEMALE", "NON_BINARY"] },
+      undefined,
     );
   });
 });

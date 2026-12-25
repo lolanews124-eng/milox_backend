@@ -13,8 +13,10 @@ import type {
 import { FeedCursorCodec } from "../src/modules/feed/application/services/feed-cursor.js";
 import {
   FeedService,
+  normalizeOnlineInterestToken,
   preferredOnlineGenderForViewer,
 } from "../src/modules/feed/application/services/feed-service.js";
+import { PrismaFeedRepository } from "../src/modules/feed/infrastructure/prisma-feed-repository.js";
 
 const config = {
   API_PUBLIC_URL: "http://localhost:3001",
@@ -113,36 +115,78 @@ describe("FeedService", () => {
     expect(preferredOnlineGenderForViewer(null)).toBeNull();
   });
 
-  it("for a MALE viewer shows currently online FEMALE users first, then recently online FEMALE users by lastSeenAt desc", async () => {
+  it("for a MALE viewer shows currently online FEMALE users first (shared interests + recency), then recently online FEMALE users", async () => {
     const repository = createRepository();
-    repository.getViewerGender = vi.fn().mockResolvedValue("MALE");
+    repository.getViewerOnlineContext = vi.fn().mockResolvedValue({
+      gender: "MALE",
+      interestSlugs: ["Travel", "LIVE_MUSIC"],
+    });
 
     const viewerId = "00000000-0000-4000-8000-000000000001";
-    const onlineFemaleId = "00000000-0000-4000-8000-000000000010";
-    const newerOfflineFemaleId = "00000000-0000-4000-8000-000000000011";
-    const olderOfflineFemaleId = "00000000-0000-4000-8000-000000000012";
+    const onlineLowInterestId = "00000000-0000-4000-8000-000000000010";
+    const onlineSharedInterestOlderId = "00000000-0000-4000-8000-000000000011";
+    const onlineSharedInterestNewerId = "00000000-0000-4000-8000-000000000012";
+    const onlineNoInterestId = "00000000-0000-4000-8000-000000000013";
+    const recentHighInterestNewerId = "00000000-0000-4000-8000-000000000014";
+    const recentOlderId = "00000000-0000-4000-8000-000000000015";
     const onlineMaleId = "00000000-0000-4000-8000-000000000020";
+    const hiddenOnlineFemaleId = "00000000-0000-4000-8000-000000000021";
+    const privateFemaleId = "00000000-0000-4000-8000-000000000022";
 
-    markUserOnline(onlineFemaleId);
+    expect(normalizeOnlineInterestToken("Live Music")).toBe("livemusic");
+
+    markUserOnline(onlineLowInterestId);
+    markUserOnline(onlineSharedInterestOlderId);
+    markUserOnline(onlineSharedInterestNewerId);
+    markUserOnline(onlineNoInterestId);
     markUserOnline(onlineMaleId);
 
     try {
       vi.mocked(repository.getOnlinePeople).mockResolvedValue([
-        personFixture(olderOfflineFemaleId, {
+        personFixture(recentOlderId, {
           gender: "FEMALE",
           lastSeenAt: new Date("2026-07-17T08:00:00.000Z"),
+          interests: [{ tag: { slug: "travel" } }],
         }),
         personFixture(onlineMaleId, {
           gender: "MALE",
           lastSeenAt: new Date("2026-07-17T12:00:00.000Z"),
+          interests: [{ tag: { slug: "travel" } }, { tag: { slug: "live_music" } }],
         }),
-        personFixture(newerOfflineFemaleId, {
+        personFixture(recentHighInterestNewerId, {
           gender: "FEMALE",
-          lastSeenAt: new Date("2026-07-17T11:30:00.000Z"),
+          lastSeenAt: new Date("2026-07-17T12:30:00.000Z"),
+          interests: [{ tag: { slug: "travel" } }, { tag: { slug: "live-music" } }],
         }),
-        personFixture(onlineFemaleId, {
+        personFixture(hiddenOnlineFemaleId, {
+          gender: "FEMALE",
+          hideOnline: true,
+          lastSeenAt: new Date("2026-07-17T12:30:00.000Z"),
+        }),
+        personFixture(privateFemaleId, {
+          gender: "FEMALE",
+          isPrivateAccount: true,
+          lastSeenAt: new Date("2026-07-17T12:30:00.000Z"),
+        }),
+        personFixture(onlineNoInterestId, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T11:55:00.000Z"),
+          interests: [],
+        }),
+        personFixture(onlineLowInterestId, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T12:00:00.000Z"),
+          interests: [{ tag: { slug: "live-music" } }],
+        }),
+        personFixture(onlineSharedInterestOlderId, {
           gender: "FEMALE",
           lastSeenAt: new Date("2026-07-17T09:00:00.000Z"),
+          interests: [{ tag: { slug: "travel" } }, { tag: { slug: "live_music" } }],
+        }),
+        personFixture(onlineSharedInterestNewerId, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T10:30:00.000Z"),
+          interests: [{ tag: { slug: "travel" } }, { tag: { slug: "live music" } }],
         }),
         personFixture(viewerId, { gender: "FEMALE" }),
       ]);
@@ -158,26 +202,35 @@ describe("FeedService", () => {
       }>;
 
       expect(items.map((u) => u.id)).toEqual([
-        onlineFemaleId,
-        newerOfflineFemaleId,
-        olderOfflineFemaleId,
+        onlineSharedInterestNewerId, // 2 shared interests, newer activity
+        onlineSharedInterestOlderId, // 2 shared interests, older activity
+        onlineLowInterestId, // 1 shared interest
+        onlineNoInterestId, // 0 shared interests, still online (beats recent w/ 2 interests!)
+        recentHighInterestNewerId, // recently online, newest lastSeenAt
+        recentOlderId, // recently online, older lastSeenAt
       ]);
       expect(items[0]?.online).toBe(true);
       expect(repository.getOnlinePeople).toHaveBeenCalledWith(
         viewerId,
         expect.any(Date),
-        expect.arrayContaining([onlineFemaleId]),
+        expect.arrayContaining([onlineSharedInterestNewerId]),
         { genders: ["FEMALE"] },
       );
     } finally {
-      markUserOffline(onlineFemaleId);
+      markUserOffline(onlineLowInterestId);
+      markUserOffline(onlineSharedInterestOlderId);
+      markUserOffline(onlineSharedInterestNewerId);
+      markUserOffline(onlineNoInterestId);
       markUserOffline(onlineMaleId);
     }
   });
 
   it("for a FEMALE viewer shows currently online MALE users first, then recently online MALE users by lastSeenAt desc", async () => {
     const repository = createRepository();
-    repository.getViewerGender = vi.fn().mockResolvedValue("FEMALE");
+    repository.getViewerOnlineContext = vi.fn().mockResolvedValue({
+      gender: "FEMALE",
+      interestSlugs: ["fitness"],
+    });
 
     const viewerId = "00000000-0000-4000-8000-000000000101";
     const onlineMaleId = "00000000-0000-4000-8000-000000000110";
@@ -215,22 +268,32 @@ describe("FeedService", () => {
     }
   });
 
-  it("keeps neutral ordering for NON_BINARY viewer and respects explicit gender filter override", async () => {
+  it("keeps neutral ordering without assuming gender for NON_BINARY / unspecified viewers and uses shared interests as tie-breaker in recent group", async () => {
     const repository = createRepository();
-    repository.getViewerGender = vi.fn().mockResolvedValue("NON_BINARY");
+    repository.getViewerOnlineContext = vi.fn().mockResolvedValue({
+      gender: "NON_BINARY",
+      interestSlugs: ["music"],
+    });
 
     const viewerId = "00000000-0000-4000-8000-000000000201";
     const maleId = "00000000-0000-4000-8000-000000000210";
     const femaleId = "00000000-0000-4000-8000-000000000211";
+    const sharedInterestSameTsId = "00000000-0000-4000-8000-000000000212";
 
     vi.mocked(repository.getOnlinePeople).mockResolvedValue([
       personFixture(maleId, {
         gender: "MALE",
-        lastSeenAt: new Date("2026-07-17T09:00:00.000Z"),
+        lastSeenAt: new Date("2026-07-17T11:00:00.000Z"),
+        interests: [],
+      }),
+      personFixture(sharedInterestSameTsId, {
+        gender: "OTHER",
+        lastSeenAt: new Date("2026-07-17T11:00:00.000Z"),
+        interests: [{ tag: { slug: "music" } }],
       }),
       personFixture(femaleId, {
         gender: "FEMALE",
-        lastSeenAt: new Date("2026-07-17T11:00:00.000Z"),
+        lastSeenAt: new Date("2026-07-17T09:00:00.000Z"),
       }),
     ]);
 
@@ -242,12 +305,146 @@ describe("FeedService", () => {
     const neutral = (await service.listOnlinePeople(viewerId)) as Array<{
       id: string;
     }>;
-    expect(neutral.map((u) => u.id)).toEqual([femaleId, maleId]);
+    expect(neutral.map((u) => u.id)).toEqual([
+      sharedInterestSameTsId,
+      maleId,
+      femaleId,
+    ]);
+    expect(repository.getOnlinePeople).toHaveBeenCalledWith(
+      viewerId,
+      expect.any(Date),
+      expect.any(Array),
+      undefined,
+    );
 
-    const explicit = (await service.listOnlinePeople(viewerId, {
-      genders: ["MALE"],
-    })) as Array<{ id: string }>;
-    expect(explicit.map((u) => u.id)).toEqual([maleId]);
+    repository.getViewerOnlineContext = vi.fn().mockResolvedValue({
+      gender: null,
+      interestSlugs: [],
+    });
+    const unspecified = (await service.listOnlinePeople(viewerId)) as Array<{
+      id: string;
+    }>;
+    expect(unspecified).toHaveLength(3);
+  });
+
+  it("paginates online candidates cleanly without skipping currently online users or duplicating across pages", async () => {
+    const repository = createRepository();
+    repository.getViewerOnlineContext = vi.fn().mockResolvedValue({
+      gender: "MALE",
+      interestSlugs: ["travel"],
+    });
+
+    const viewerId = "00000000-0000-4000-8000-000000000401";
+    const o1 = "00000000-0000-4000-8000-000000000411";
+    const o2 = "00000000-0000-4000-8000-000000000412";
+    const r1 = "00000000-0000-4000-8000-000000000413";
+    const r2 = "00000000-0000-4000-8000-000000000414";
+
+    markUserOnline(o1);
+    markUserOnline(o2);
+
+    try {
+      vi.mocked(repository.getOnlinePeople).mockResolvedValue([
+        personFixture(r2, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T08:00:00.000Z"),
+        }),
+        personFixture(r1, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T12:00:00.000Z"),
+        }),
+        personFixture(o2, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T10:00:00.000Z"),
+          interests: [],
+        }),
+        personFixture(o1, {
+          gender: "FEMALE",
+          lastSeenAt: new Date("2026-07-17T09:00:00.000Z"),
+          interests: [{ tag: { slug: "travel" } }],
+        }),
+      ]);
+
+      const service = new FeedService(
+        repository,
+        new FeedCursorCodec(config.JWT_ACCESS_SECRET),
+        config,
+      );
+
+      const page1 = await service.getOnlinePeoplePage({ viewerId, limit: 1 });
+      expect((page1.items as Array<{ id: string }>).map((u) => u.id)).toEqual([
+        o1,
+      ]);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.nextCursor).toEqual(expect.any(String));
+
+      const page2 = await service.getOnlinePeoplePage({
+        viewerId,
+        limit: 2,
+        cursor: page1.nextCursor!,
+      });
+      expect((page2.items as Array<{ id: string }>).map((u) => u.id)).toEqual([
+        o2,
+        r1,
+      ]);
+      expect(page2.hasMore).toBe(true);
+
+      const page3 = await service.getOnlinePeoplePage({
+        viewerId,
+        limit: 2,
+        cursor: page2.nextCursor!,
+      });
+      expect((page3.items as Array<{ id: string }>).map((u) => u.id)).toEqual([
+        r2,
+      ]);
+      expect(page3.hasMore).toBe(false);
+      expect(page3.nextCursor).toBeNull();
+    } finally {
+      markUserOffline(o1);
+      markUserOffline(o2);
+    }
+  });
+
+  it("enforces blocked, reported, private, and hidden-online exclusions in PrismaFeedRepository.getOnlinePeople", async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = new PrismaFeedRepository({
+      user: { findMany },
+    } as never);
+
+    await repo.getOnlinePeople(
+      "00000000-0000-4000-8000-000000000501",
+      new Date("2026-07-17T00:00:00.000Z"),
+      [],
+      { genders: ["FEMALE"] },
+    );
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: expect.arrayContaining([
+            expect.objectContaining({
+              status: "ACTIVE",
+              deletedAt: null,
+              blocksInitiated: {
+                none: { blockedId: "00000000-0000-4000-8000-000000000501" },
+              },
+              blocksReceived: {
+                none: { blockerId: "00000000-0000-4000-8000-000000000501" },
+              },
+            }),
+            { id: { not: "00000000-0000-4000-8000-000000000501" } },
+            { hideOnline: false },
+            { isPrivateAccount: false },
+            {
+              reportsAgainst: {
+                none: { reporterId: "00000000-0000-4000-8000-000000000501" },
+              },
+            },
+            { gender: { in: ["FEMALE"] } },
+          ]),
+        },
+      }),
+    );
   });
 
   it("falls back to wider recent window when 1h online pool is empty and deduplicates profiles", async () => {

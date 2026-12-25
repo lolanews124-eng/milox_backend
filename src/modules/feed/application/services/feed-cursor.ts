@@ -38,6 +38,15 @@ const cursorSchema = z.discriminatedUnion("kind", [
     displayName: z.string().nullable().optional(),
     lastSeenAt: z.string().datetime().nullable().optional(),
   }),
+  z.object({
+    version: z.literal(1),
+    kind: z.literal("online"),
+    id: z.string().uuid(),
+    phase: z.enum(["online", "recent"]),
+    sharedInterestCount: z.number().int().nonnegative(),
+    activityAt: z.string().datetime().nullable(),
+    createdAt: z.string().datetime(),
+  }),
 ]);
 
 export type FeedCursor = z.infer<typeof cursorSchema>;

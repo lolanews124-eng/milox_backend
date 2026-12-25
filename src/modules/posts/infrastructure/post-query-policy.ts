@@ -174,7 +174,7 @@ export function publicAuthorSelect() {
     profilePhoto: { select: { id: true } },
     coverPhoto: { select: { id: true } },
     interests: {
-      select: { tag: { select: { slug: true } } },
+      select: { tag: { select: { slug: true, label: true } } },
     },
   } satisfies Prisma.UserSelect;
 }

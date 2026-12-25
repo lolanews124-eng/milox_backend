@@ -30,7 +30,7 @@ export interface PostAuthorViewRecord {
   createdAt: Date;
   profilePhoto: { id: string } | null;
   coverPhoto: { id: string } | null;
-  interests: Array<{ tag: { slug: string } }>;
+  interests: Array<{ tag: { slug: string; label?: string } }>;
   /** Present only on feed/post queries; the viewer's follow row if any. */
   followers?: Array<{ status: string }>;
 }

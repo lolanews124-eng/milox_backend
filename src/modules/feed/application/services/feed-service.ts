@@ -17,7 +17,7 @@ import type {
   RankedDiscoverPerson,
   RankedFeedPost,
 } from "../ports/feed-repository.js";
-import type { FeedCursorCodec } from "./feed-cursor.js";
+import type { FeedCursor, FeedCursorCodec } from "./feed-cursor.js";
 
 export type FeedKind = "latest" | "following" | "trending" | "suggested";
 
@@ -151,25 +151,42 @@ export class FeedService {
     );
   }
 
-  async listOnlinePeople(
-    viewerId: string,
-    options?: { genders?: Gender[] },
-  ): Promise<object[]> {
-    const recent1h = new Date(Date.now() - 60 * 60 * 1000);
-    const recent7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  async listOnlinePeople(viewerId: string): Promise<object[]> {
+    const page = await this.getOnlinePeoplePage({ viewerId, limit: 200 });
+    return page.items;
+  }
+
+  async getOnlinePeoplePage(options: {
+    viewerId: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<FeedPage> {
+    const viewerId = options.viewerId;
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
+    const decodedCursor = options.cursor
+      ? this.cursors.decode(options.cursor)
+      : undefined;
+    if (decodedCursor && decodedCursor.kind !== "online") {
+      throw new AppError(
+        "INVALID_CURSOR",
+        "This cursor belongs to a different feed",
+        400,
+      );
+    }
+
+    // Reuse the repository's existing presence windows:
+    // - Primary 1h presence window (existing FeedService.listOnlinePeople threshold)
+    // - 7d recently-active window (existing PrismaFeedRepository.getDiscoverPeople threshold)
+    const nowMs = Date.now();
+    const recent1h = new Date(nowMs - 60 * 60 * 1000);
+    const recent7d = new Date(nowMs - 7 * 24 * 60 * 60 * 1000);
     const alsoOnlineIds = listOnlineUserIds().filter((id) => id !== viewerId);
     const onlineSet = new Set(alsoOnlineIds);
 
-    const explicitGenders = options?.genders?.length ? options.genders : undefined;
-    const viewerGender = explicitGenders
-      ? null
-      : ((await this.repository.getViewerGender?.(viewerId)) ?? null);
-    const preferredGender = explicitGenders
-      ? null
-      : preferredOnlineGenderForViewer(viewerGender);
-    const effectiveGenders =
-      explicitGenders ?? (preferredGender ? [preferredGender] : undefined);
-    const repoOptions = effectiveGenders ? { genders: effectiveGenders } : undefined;
+    const viewerContext = await this.resolveViewerOnlineContext(viewerId);
+    const preferredGender = preferredOnlineGenderForViewer(viewerContext.gender);
+    const targetGenders = preferredGender ? [preferredGender] : undefined;
+    const repoOptions = targetGenders ? { genders: targetGenders } : undefined;
 
     const primaryRows = await this.repository.getOnlinePeople(
       viewerId,
@@ -177,29 +194,73 @@ export class FeedService {
       alsoOnlineIds,
       repoOptions,
     );
-    let ranked = rankOnlinePeople(primaryRows, {
+    let ranked = rankOnlineCandidates(primaryRows, {
       viewerId,
       onlineIds: onlineSet,
-      ...(effectiveGenders ? { targetGenders: effectiveGenders } : {}),
+      ...(targetGenders ? { targetGenders } : {}),
+      viewerInterests: viewerContext.interestSlugs,
     });
+    let afterCursor = filterOnlineAfterCursor(ranked, decodedCursor);
 
-    // Smoothly fall back to recently online matching profiles when few/none are
-    // live right now so the Online screen is never unnecessarily empty.
-    if (ranked.length < 12) {
+    // Smoothly include recently active matching profiles from the 7-day
+    // discovery window when 1h candidates after the cursor do not fill the page.
+    if (afterCursor.length < limit + 1) {
       const fallbackRows = await this.repository.getOnlinePeople(
         viewerId,
         recent7d,
         alsoOnlineIds,
         repoOptions,
       );
-      ranked = rankOnlinePeople([...primaryRows, ...fallbackRows], {
+      ranked = rankOnlineCandidates([...primaryRows, ...fallbackRows], {
         viewerId,
         onlineIds: onlineSet,
-        ...(effectiveGenders ? { targetGenders: effectiveGenders } : {}),
+        ...(targetGenders ? { targetGenders } : {}),
+        viewerInterests: viewerContext.interestSlugs,
       });
+      afterCursor = filterOnlineAfterCursor(ranked, decodedCursor);
     }
 
-    return ranked.map((person) => presentPublicAuthor(person, this.config));
+    const hasMore = afterCursor.length > limit;
+    const pageEntries = afterCursor.slice(0, limit);
+    const last = pageEntries.at(-1);
+
+    return {
+      items: pageEntries.map((entry) =>
+        presentPublicAuthor(entry.person, this.config),
+      ),
+      nextCursor:
+        hasMore && last
+          ? this.cursors.encode({
+              version: 1,
+              kind: "online",
+              id: last.person.id,
+              phase: last.phase,
+              sharedInterestCount: last.sharedInterestCount,
+              activityAt:
+                last.activityMs >= 0
+                  ? new Date(last.activityMs).toISOString()
+                  : null,
+              createdAt: last.person.createdAt.toISOString(),
+            })
+          : null,
+      hasMore,
+    };
+  }
+
+  private async resolveViewerOnlineContext(viewerId: string): Promise<{
+    gender: Gender | null;
+    interestSlugs: string[];
+  }> {
+    if (this.repository.getViewerOnlineContext) {
+      return this.repository.getViewerOnlineContext(viewerId);
+    }
+    if (this.repository.getViewerGender) {
+      return {
+        gender: await this.repository.getViewerGender(viewerId),
+        interestSlugs: [],
+      };
+    }
+    return { gender: null, interestSlugs: [] };
   }
 
   private pageFromChronological(
@@ -292,43 +353,153 @@ export function preferredOnlineGenderForViewer(
   return null;
 }
 
-export function rankOnlinePeople(
+export function normalizeOnlineInterestToken(value: string): string {
+  return value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
+
+export interface RankedOnlineCandidate {
+  person: PostAuthorViewRecord;
+  phase: "online" | "recent";
+  sharedInterestCount: number;
+  activityMs: number;
+}
+
+export function rankOnlineCandidates(
   candidates: PostAuthorViewRecord[],
   options: {
     viewerId: string;
     onlineIds: ReadonlySet<string>;
     targetGenders?: Gender[];
+    viewerInterests?: readonly string[];
   },
-): PostAuthorViewRecord[] {
+): RankedOnlineCandidate[] {
   const allowedGenders =
     options.targetGenders && options.targetGenders.length > 0
       ? new Set(options.targetGenders)
       : null;
+  const viewerInterestSet = new Set(
+    (options.viewerInterests ?? [])
+      .map(normalizeOnlineInterestToken)
+      .filter(Boolean),
+  );
   const deduped = new Map<string, PostAuthorViewRecord>();
 
   for (const person of candidates) {
     if (person.id === options.viewerId) continue;
     if (person.hideOnline) continue;
+    if (person.isPrivateAccount) continue;
     if (allowedGenders && !allowedGenders.has(person.gender)) continue;
     if (!deduped.has(person.id)) {
       deduped.set(person.id, person);
     }
   }
 
-  const isLiveOnline = (person: PostAuthorViewRecord): boolean =>
-    options.onlineIds.has(person.id) || isUserOnline(person.id);
+  const scored: RankedOnlineCandidate[] = [...deduped.values()].map(
+    (person) => {
+      const liveOnline =
+        options.onlineIds.has(person.id) || isUserOnline(person.id);
+      const sharedInterestCount = countSharedInterests(
+        viewerInterestSet,
+        person.interests ?? [],
+      );
+      const activityMs =
+        person.lastSeenAt?.getTime() ??
+        (liveOnline ? person.createdAt.getTime() : -1);
+      return {
+        person,
+        phase: liveOnline ? "online" : "recent",
+        sharedInterestCount,
+        activityMs,
+      };
+    },
+  );
 
-  return [...deduped.values()].sort((a, b) => {
-    const aOnline = isLiveOnline(a) ? 1 : 0;
-    const bOnline = isLiveOnline(b) ? 1 : 0;
-    if (bOnline !== aOnline) return bOnline - aOnline;
+  return scored.sort(compareRankedOnlineCandidates);
+}
 
-    const aSeen = a.lastSeenAt?.getTime() ?? (aOnline ? a.createdAt.getTime() : -1);
-    const bSeen = b.lastSeenAt?.getTime() ?? (bOnline ? b.createdAt.getTime() : -1);
-    if (bSeen !== aSeen) return bSeen - aSeen;
+export function rankOnlinePeople(
+  candidates: PostAuthorViewRecord[],
+  options: {
+    viewerId: string;
+    onlineIds: ReadonlySet<string>;
+    targetGenders?: Gender[];
+    viewerInterests?: readonly string[];
+  },
+): PostAuthorViewRecord[] {
+  return rankOnlineCandidates(candidates, options).map((entry) => entry.person);
+}
 
-    const byCreated = b.createdAt.getTime() - a.createdAt.getTime();
-    if (byCreated !== 0) return byCreated;
-    return b.id.localeCompare(a.id);
-  });
+function countSharedInterests(
+  viewerInterestSet: ReadonlySet<string>,
+  candidateInterests: Array<{ tag: { slug: string; label?: string } }>,
+): number {
+  if (viewerInterestSet.size === 0 || candidateInterests.length === 0) {
+    return 0;
+  }
+  const counted = new Set<string>();
+  for (const entry of candidateInterests) {
+    const slugToken = normalizeOnlineInterestToken(entry.tag.slug);
+    if (slugToken && viewerInterestSet.has(slugToken)) {
+      counted.add(slugToken);
+      continue;
+    }
+    if (entry.tag.label) {
+      const labelToken = normalizeOnlineInterestToken(entry.tag.label);
+      if (labelToken && viewerInterestSet.has(labelToken)) {
+        counted.add(slugToken || labelToken);
+      }
+    }
+  }
+  return counted.size;
+}
+
+function compareRankedOnlineCandidates(
+  a: RankedOnlineCandidate,
+  b: RankedOnlineCandidate,
+): number {
+  // Priority 1 (currently online) always strictly precedes Priority 2 (recently online).
+  const aOnline = a.phase === "online" ? 1 : 0;
+  const bOnline = b.phase === "online" ? 1 : 0;
+  if (bOnline !== aOnline) return bOnline - aOnline;
+
+  if (a.phase === "online") {
+    // Currently online: shared interests first, then recent activity/presence.
+    if (b.sharedInterestCount !== a.sharedInterestCount) {
+      return b.sharedInterestCount - a.sharedInterestCount;
+    }
+    if (b.activityMs !== a.activityMs) {
+      return b.activityMs - a.activityMs;
+    }
+  } else {
+    // Recently online: most recent activity first, then shared interests.
+    if (b.activityMs !== a.activityMs) {
+      return b.activityMs - a.activityMs;
+    }
+    if (b.sharedInterestCount !== a.sharedInterestCount) {
+      return b.sharedInterestCount - a.sharedInterestCount;
+    }
+  }
+
+  const byCreated = b.person.createdAt.getTime() - a.person.createdAt.getTime();
+  if (byCreated !== 0) return byCreated;
+  return b.person.id.localeCompare(a.person.id);
+}
+
+function filterOnlineAfterCursor(
+  entries: RankedOnlineCandidate[],
+  cursor: Extract<FeedCursor, { kind: "online" }> | undefined,
+): RankedOnlineCandidate[] {
+  if (!cursor) return entries;
+  const cursorAnchor: RankedOnlineCandidate = {
+    person: {
+      id: cursor.id,
+      createdAt: new Date(cursor.createdAt),
+    } as PostAuthorViewRecord,
+    phase: cursor.phase,
+    sharedInterestCount: cursor.sharedInterestCount,
+    activityMs: cursor.activityAt ? new Date(cursor.activityAt).getTime() : -1,
+  };
+  return entries.filter(
+    (entry) => compareRankedOnlineCandidates(cursorAnchor, entry) < 0,
+  );
 }

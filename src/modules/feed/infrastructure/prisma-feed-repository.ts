@@ -24,6 +24,7 @@ import type {
   OnlinePeopleQueryOptions,
   RankedDiscoverPerson,
   RankedFeedPost,
+  ViewerOnlineContext,
 } from "../application/ports/feed-repository.js";
 import type { FeedCursor } from "../application/services/feed-cursor.js";
 import {
@@ -464,6 +465,28 @@ export class PrismaFeedRepository implements FeedRepository {
       select: { gender: true },
     });
     return user?.gender ?? null;
+  }
+
+  async getViewerOnlineContext(viewerId: string): Promise<ViewerOnlineContext> {
+    const user = await this.database.user.findUnique({
+      where: { id: viewerId },
+      select: {
+        gender: true,
+        interests: {
+          where: { tag: { isActive: true } },
+          select: { tag: { select: { slug: true, label: true } } },
+        },
+      },
+    });
+    const tokens: string[] = [];
+    for (const entry of user?.interests ?? []) {
+      tokens.push(entry.tag.slug);
+      if (entry.tag.label) tokens.push(entry.tag.label);
+    }
+    return {
+      gender: user?.gender ?? null,
+      interestSlugs: tokens,
+    };
   }
 
   async getOnlinePeople(
