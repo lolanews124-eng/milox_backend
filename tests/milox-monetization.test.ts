@@ -183,6 +183,19 @@ function createStore() {
       googlePlayEligible: true,
     },
     {
+      id: "pack-250",
+      currency: "INR",
+      amountMinor: 25000,
+      basePoints: 2500,
+      bonusPoints: 500,
+      points: 3000,
+      label: "Milox Growth Pack",
+      isActive: true,
+      sortOrder: 1,
+      googlePlayProductId: "milox_points_250",
+      googlePlayEligible: true,
+    },
+    {
       id: "pack-500",
       currency: "INR",
       amountMinor: 50000,
@@ -658,19 +671,100 @@ describe("Milox monetization, interest rules, recharge packs & lifetime verified
     );
     const androidOpts = await checkout.getOptions("u-india", { platform: "android" });
     expect(androidOpts.gateway).toBe("GOOGLE_PLAY");
-    expect(androidOpts.packs.map((p) => p.points)).toEqual([1000, 6000, 12000]);
+    expect(androidOpts.packs.map((p) => p.points)).toEqual([1000, 3000, 6000, 12000]);
 
     const indiaWebOpts = await checkout.getOptions("u-india");
     expect(indiaWebOpts.gateway).toBe("RAZORPAY");
     expect(indiaWebOpts.packs.map((p) => ({ basePoints: p.basePoints, bonusPoints: p.bonusPoints, points: p.points }))).toEqual([
       { basePoints: 1000, bonusPoints: 0, points: 1000 },
+      { basePoints: 2500, bonusPoints: 500, points: 3000 },
       { basePoints: 5000, bonusPoints: 1000, points: 6000 },
       { basePoints: 10000, bonusPoints: 2000, points: 12000 },
     ]);
 
     const intlWebOpts = await checkout.getOptions("u-intl");
     expect(intlWebOpts.gateway).toBe("PAYPAL");
-    expect(intlWebOpts.packs.map((p) => p.amountMinor)).toEqual([99, 500, 1000]);
+    expect(intlWebOpts.packs.map((p) => p.amountMinor)).toEqual([99, 250, 500, 1000]);
+  });
+
+  it("verifies and credits Milox Growth Pack (₹250 -> 2,500 + 500 = 3,000 pts) idempotently across Play and Website without altering other packs", async () => {
+    const store = createStore();
+    const gp = new GooglePlayService(store.db, makeConfig(), createGateway(), new VerifiedBadgeService(store.db));
+
+    // Pending or cancelled Growth Pack purchases must never credit points
+    const pendingRes = await gp.verifyAndFulfill("u-india", {
+      productId: "milox_points_250",
+      purchaseToken: "tok-growth-pending",
+      packageName: "com.milox.milox_mobile",
+      kind: "POINT_PACK",
+    });
+    expect(pendingRes.pending).toBe(true);
+    expect(pendingRes.fulfilled).toBe(false);
+    expect(store.wallets.get("u-india")?.balance).toBe(0);
+
+    await expect(
+      gp.verifyAndFulfill("u-india", {
+        productId: "milox_points_250",
+        purchaseToken: "tok-growth-cancel",
+        packageName: "com.milox.milox_mobile",
+        kind: "POINT_PACK",
+      }),
+    ).rejects.toThrowError(/cancelled/i);
+    expect(store.wallets.get("u-india")?.balance).toBe(0);
+
+    // Valid Google Play verification credits 3,000 pts once
+    const playOk = await gp.verifyAndFulfill("u-india", {
+      productId: "milox_points_250",
+      purchaseToken: "tok-growth-ok-1",
+      packageName: "com.milox.milox_mobile",
+      kind: "POINT_PACK",
+      packId: "pack-250",
+    });
+    expect(playOk.fulfilled).toBe(true);
+    expect(playOk.pointsCredited).toBe(3000);
+    expect(store.wallets.get("u-india")?.balance).toBe(3000);
+
+    // Duplicate verification & restorePurchases must NOT credit twice
+    const replay = await gp.verifyAndFulfill("u-india", {
+      productId: "milox_points_250",
+      purchaseToken: "tok-growth-ok-1",
+      packageName: "com.milox.milox_mobile",
+      kind: "POINT_PACK",
+    });
+    expect(replay.alreadyFulfilled).toBe(true);
+    await gp.restorePurchases("u-india", [
+      {
+        productId: "milox_points_250",
+        purchaseToken: "tok-growth-ok-1",
+        packageName: "com.milox.milox_mobile",
+      },
+    ]);
+    expect(store.wallets.get("u-india")?.balance).toBe(3000);
+
+    // Website Razorpay / PayPal capture credits 3,000 pts once and prevents duplicate capture
+    const paypalSvc = new PaypalService(
+      store.db,
+      makeConfig(),
+      {
+        requireConfigured: async () => undefined,
+        createOrder: vi.fn(async () => ({
+          id: "WEB_GROWTH_250",
+          approvalUrl: "https://paypal.test/approve-growth",
+        })),
+      } as never,
+      new VerifiedBadgeService(store.db),
+    );
+    const created = await paypalSvc.createCheckout(
+      "u-india",
+      { kind: "POINT_PACK", packId: "pack-250" },
+      { chargeCurrency: "INR", usdInrRate: 100 },
+    );
+    expect(created.amountMinor).toBe(25000);
+    await paypalSvc.fulfillExternalCapture(created.checkoutId, "RZP_CAP_250");
+    expect(store.wallets.get("u-india")?.balance).toBe(6000);
+
+    await paypalSvc.fulfillExternalCapture(created.checkoutId, "RZP_CAP_250");
+    expect(store.wallets.get("u-india")?.balance).toBe(6000);
   });
 
   it("grants lifetime ₹299 verified badge once and rejects duplicate purchases", async () => {
