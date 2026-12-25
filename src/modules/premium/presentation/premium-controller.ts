@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AppError } from "../../../shared/errors/app-error.js";
 import { getUsdInrRate } from "../../economy/app-economy-config.js";
 import { resolveCheckoutCurrency } from "../../payments/application/checkout-gateway.js";
-import { convertAmountMinor } from "../../payments/application/payment-money.js";
+import { resolvePlanCycleMoney } from "../../payments/application/payment-money.js";
 import { resolveUserEntitlements, presentEntitlements } from "../application/entitlements.js";
 import type { VerifiedBadgeService } from "../application/verified-badge-service.js";
 
@@ -96,26 +96,26 @@ export class PremiumController {
       data: {
         items: uniquePlans.map((plan) => {
           const currency = chargeCurrency ?? plan.currency;
-          const convert = (cents: number) =>
-            chargeCurrency
-              ? convertAmountMinor(
-                  cents,
-                  plan.currency,
-                  chargeCurrency,
-                  usdInrRate,
-                )
-              : cents;
+          const resolveCycle = (cents: number, billingCycle: string) =>
+            resolvePlanCycleMoney({
+              planCode: plan.code,
+              billingCycle,
+              amountMinor: cents,
+              baseCurrency: plan.currency,
+              chargeCurrency,
+              usdInrRate,
+            }).amountMinor;
           return {
             ...plan,
             currency,
-            priceCents: convert(plan.priceCents),
+            priceCents: resolveCycle(plan.priceCents, "MONTHLY"),
             baseCurrency: plan.currency,
             basePriceCents: plan.priceCents,
             includedPoints: plan.includedPoints,
             dailyInterestLimit: plan.dailyInterestLimit,
             prices: plan.prices.map((price) => ({
               billingCycle: price.billingCycle,
-              priceCents: convert(price.priceCents),
+              priceCents: resolveCycle(price.priceCents, price.billingCycle),
               durationDays: price.durationDays,
               googlePlayProductId: price.googlePlayProductId,
               googlePlayBasePlanId: price.googlePlayBasePlanId,

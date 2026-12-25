@@ -66,3 +66,43 @@ export function presentMoneyForCountry(input: {
     currency,
   };
 }
+
+const INDIA_YEARLY_INR_OVERRIDES: Record<
+  string,
+  { expectedUsdCents: number; inrPaise: number }
+> = {
+  MILOX_PLUS: { expectedUsdCents: 1990, inrPaise: 200_000 },
+  MILOX_GOLD: { expectedUsdCents: 3990, inrPaise: 400_000 },
+  MILOX_ELITE: { expectedUsdCents: 5990, inrPaise: 600_000 },
+  MILOX_CONNECT: { expectedUsdCents: 19999, inrPaise: 2_000_000 },
+};
+
+/**
+ * Resolve localized subscription cycle amount in minor units.
+ * Preserves international USD pricing and monthly INR pricing while aligning
+ * India yearly website pricing with Google Play (₹2,000 / ₹4,000 / ₹6,000 / ₹20,000).
+ */
+export function resolvePlanCycleMoney(input: {
+  planCode: string;
+  billingCycle: string;
+  amountMinor: number;
+  baseCurrency: string;
+  chargeCurrency: string | null | undefined;
+  usdInrRate: number;
+}): { amountMinor: number; currency: MoneyCurrency } {
+  const from = normalizeMoneyCurrency(input.baseCurrency);
+  if (!input.chargeCurrency) {
+    return { amountMinor: input.amountMinor, currency: from };
+  }
+  const to = normalizeMoneyCurrency(input.chargeCurrency);
+  if (to === "INR" && from === "USD" && input.billingCycle === "YEARLY") {
+    const override = INDIA_YEARLY_INR_OVERRIDES[input.planCode.toUpperCase()];
+    if (override && input.amountMinor === override.expectedUsdCents) {
+      return { amountMinor: override.inrPaise, currency: "INR" };
+    }
+  }
+  return {
+    amountMinor: convertAmountMinor(input.amountMinor, from, to, input.usdInrRate),
+    currency: to,
+  };
+}

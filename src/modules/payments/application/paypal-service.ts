@@ -22,6 +22,7 @@ import {
 import {
   convertAmountMinor,
   normalizeMoneyCurrency,
+  resolvePlanCycleMoney,
   type MoneyCurrency,
 } from "./payment-money.js";
 import { PaypalClient } from "../infrastructure/paypal-client.js";
@@ -287,7 +288,14 @@ export class PaypalService {
       if (!plan || !price || price.priceCents <= 0) {
         throw new AppError("NOT_FOUND", "Premium plan not available", 404);
       }
-      const charged = toCharge(price.priceCents, plan.currency);
+      const charged = resolvePlanCycleMoney({
+        planCode: plan.code,
+        billingCycle: input.billingCycle,
+        amountMinor: price.priceCents,
+        baseCurrency: plan.currency,
+        chargeCurrency: chargeAs,
+        usdInrRate: rate ?? 85,
+      });
       return {
         kind: PaypalCheckoutKind.PREMIUM,
         amountMinor: charged.amountMinor,

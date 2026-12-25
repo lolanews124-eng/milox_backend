@@ -16,10 +16,12 @@ import { InterestService } from "../src/modules/interests/application/services/i
 import { CheckoutService } from "../src/modules/payments/application/checkout-service.js";
 import { GooglePlayService } from "../src/modules/payments/application/google-play-service.js";
 import { PaypalService } from "../src/modules/payments/application/paypal-service.js";
+import { resolvePlanCycleMoney } from "../src/modules/payments/application/payment-money.js";
 import { RazorpayService } from "../src/modules/payments/application/razorpay-service.js";
 import { SubscriptionExpiryWorker } from "../src/jobs/premium/subscription-expiry-worker.js";
 import type { GooglePlayBillingGateway } from "../src/modules/payments/infrastructure/google-play-client.js";
 import { VerifiedBadgeService } from "../src/modules/premium/application/verified-badge-service.js";
+import { PremiumController } from "../src/modules/premium/presentation/premium-controller.js";
 import { AppError } from "../src/shared/errors/app-error.js";
 import { FeedCursorCodec } from "../src/modules/feed/application/services/feed-cursor.js";
 
@@ -309,8 +311,23 @@ function createStore() {
       ),
     },
     premiumPlan: {
-      findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-        plans.find((p) => p.id === where.id && p.isActive) ?? null,
+      findMany: vi.fn(async () => plans.filter((p) => p.isActive)),
+      findFirst: vi.fn(
+        async ({
+          where,
+          include,
+        }: {
+          where: { id: string };
+          include?: { prices?: { where?: { billingCycle?: string; isActive?: boolean } } };
+        }) => {
+          const plan = plans.find((p) => p.id === where.id && p.isActive);
+          if (!plan) return null;
+          const cycleFilter = include?.prices?.where?.billingCycle;
+          const filteredPrices = cycleFilter
+            ? plan.prices.filter((pr) => pr.billingCycle === cycleFilter)
+            : plan.prices;
+          return { ...plan, prices: filteredPrices };
+        },
       ),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         plans.find((p) => p.id === where.id) ?? null,
@@ -960,5 +977,103 @@ describe("Milox monetization, interest rules, recharge packs & lifetime verified
     expect(store.users.get("u-india")?.isVerifiedBadge).toBe(false);
     // Credited subscription points MUST NOT be removed on expiry!
     expect(store.wallets.get("u-india")?.balance).toBe(10000);
+  });
+
+  it("aligns India website yearly subscription prices with Google Play (₹2k/₹4k/₹6k/₹20k) while preserving monthly & international USD pricing", async () => {
+    const cases = [
+      { code: "MILOX_PLUS", mUsd: 199, mInr: 19900, yUsd: 1990, yInr: 200000 },
+      { code: "MILOX_GOLD", mUsd: 399, mInr: 39900, yUsd: 3990, yInr: 400000 },
+      { code: "MILOX_ELITE", mUsd: 599, mInr: 59900, yUsd: 5990, yInr: 600000 },
+      { code: "MILOX_CONNECT", mUsd: 1999, mInr: 199900, yUsd: 19999, yInr: 2000000 },
+    ];
+    for (const c of cases) {
+      expect(
+        resolvePlanCycleMoney({
+          planCode: c.code,
+          billingCycle: "MONTHLY",
+          amountMinor: c.mUsd,
+          baseCurrency: "USD",
+          chargeCurrency: "INR",
+          usdInrRate: 100,
+        }),
+      ).toEqual({ amountMinor: c.mInr, currency: "INR" });
+      expect(
+        resolvePlanCycleMoney({
+          planCode: c.code,
+          billingCycle: "YEARLY",
+          amountMinor: c.yUsd,
+          baseCurrency: "USD",
+          chargeCurrency: "INR",
+          usdInrRate: 100,
+        }),
+      ).toEqual({ amountMinor: c.yInr, currency: "INR" });
+      expect(
+        resolvePlanCycleMoney({
+          planCode: c.code,
+          billingCycle: "YEARLY",
+          amountMinor: c.yUsd,
+          baseCurrency: "USD",
+          chargeCurrency: "USD",
+          usdInrRate: 100,
+        }),
+      ).toEqual({ amountMinor: c.yUsd, currency: "USD" });
+    }
+
+    // Also verify custom admin price edits are NOT overridden and still convert normally
+    expect(
+      resolvePlanCycleMoney({
+        planCode: "MILOX_PLUS",
+        billingCycle: "YEARLY",
+        amountMinor: 2500,
+        baseCurrency: "USD",
+        chargeCurrency: "INR",
+        usdInrRate: 100,
+      }),
+    ).toEqual({ amountMinor: 250000, currency: "INR" });
+
+    // Verify checkout preparation charges ₹2,000 for MILOX_PLUS YEARLY in India and $19.90 internationally
+    const store = createStore();
+    const paypalSvc = new PaypalService(
+      store.db,
+      makeConfig(),
+      { requireConfigured: async () => undefined } as never,
+      new VerifiedBadgeService(store.db),
+    );
+    const inYearly = await paypalSvc.prepareCheckout(
+      "u-india",
+      { kind: "PREMIUM", planId: "plan-plus", billingCycle: PremiumBillingCycle.YEARLY },
+      { chargeCurrency: "INR", usdInrRate: 100 },
+    );
+    expect(inYearly).toMatchObject({ amountMinor: 200000, currency: "INR" });
+
+    const intlYearly = await paypalSvc.prepareCheckout(
+      "u-intl",
+      { kind: "PREMIUM", planId: "plan-plus", billingCycle: PremiumBillingCycle.YEARLY },
+      { chargeCurrency: "USD", usdInrRate: 100 },
+    );
+    expect(intlYearly).toMatchObject({ amountMinor: 1990, currency: "USD" });
+
+    // Also verify PremiumController.listPlans returns exact INR yearly overrides for Indian users and USD for international users
+    const ctrl = new PremiumController(store.db, new VerifiedBadgeService(store.db));
+    let inResBody: { data: { items: Array<{ code: string; currency: string; prices: Array<{ billingCycle: string; priceCents: number }> }> } } | undefined;
+    await ctrl.listPlans(
+      { auth: { userId: "u-india" } } as never,
+      { status: () => ({ json: (b: typeof inResBody) => { inResBody = b; } }) } as never,
+    );
+    const inPlus = inResBody?.data.items.find((p) => p.code === "MILOX_PLUS");
+    const inConnect = inResBody?.data.items.find((p) => p.code === "MILOX_CONNECT");
+    expect(inPlus?.prices.find((pr) => pr.billingCycle === "MONTHLY")?.priceCents).toBe(19900);
+    expect(inPlus?.prices.find((pr) => pr.billingCycle === "YEARLY")?.priceCents).toBe(200000);
+    expect(inConnect?.prices.find((pr) => pr.billingCycle === "YEARLY")?.priceCents).toBe(2000000);
+
+    let intlResBody: typeof inResBody;
+    await ctrl.listPlans(
+      { auth: { userId: "u-intl" } } as never,
+      { status: () => ({ json: (b: typeof intlResBody) => { intlResBody = b; } }) } as never,
+    );
+    const intlPlus = intlResBody?.data.items.find((p) => p.code === "MILOX_PLUS");
+    const intlConnect = intlResBody?.data.items.find((p) => p.code === "MILOX_CONNECT");
+    expect(intlPlus?.prices.find((pr) => pr.billingCycle === "YEARLY")?.priceCents).toBe(1990);
+    expect(intlConnect?.prices.find((pr) => pr.billingCycle === "YEARLY")?.priceCents).toBe(19999);
   });
 });
