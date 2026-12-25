@@ -51,6 +51,10 @@ export interface RankedDiscoverPerson {
   lastSeenAt?: Date | null;
 }
 
+export interface OnlinePeopleQueryOptions {
+  genders?: Gender[];
+}
+
 export interface FeedRepository {
   getLatest(query: FeedQuery): Promise<FeedPostRecord[]>;
   getFollowing(
@@ -67,7 +71,9 @@ export interface FeedRepository {
     viewerId: string,
     since: Date,
     alsoOnlineIds: string[],
+    options?: OnlinePeopleQueryOptions,
   ): Promise<PostAuthorViewRecord[]>;
+  getViewerGender?(viewerId: string): Promise<Gender | null>;
   passProfile(viewerId: string, targetId: string): Promise<void>;
   getPassedProfileIds(viewerId: string): Promise<string[]>;
   userExists(userId: string): Promise<boolean>;

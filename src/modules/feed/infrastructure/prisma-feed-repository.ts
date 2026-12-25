@@ -3,6 +3,7 @@ import {
   InterestStatus,
   MatchStatus,
   PremiumTier,
+  type Gender,
   type Prisma,
   type PrismaClient,
 } from "@prisma/client";
@@ -20,6 +21,7 @@ import type {
   FeedPostRecord,
   FeedQuery,
   FeedRepository,
+  OnlinePeopleQueryOptions,
   RankedDiscoverPerson,
   RankedFeedPost,
 } from "../application/ports/feed-repository.js";
@@ -332,6 +334,11 @@ export class PrismaFeedRepository implements FeedRepository {
       { id: { not: viewerId } },
       { isPrivateAccount: false },
       {
+        reportsAgainst: {
+          none: { reporterId: viewerId },
+        },
+      },
+      {
         passedByProfiles: {
           none: { viewerId },
         },
@@ -451,24 +458,42 @@ export class PrismaFeedRepository implements FeedRepository {
     });
   }
 
+  async getViewerGender(viewerId: string): Promise<Gender | null> {
+    const user = await this.database.user.findUnique({
+      where: { id: viewerId },
+      select: { gender: true },
+    });
+    return user?.gender ?? null;
+  }
+
   async getOnlinePeople(
     viewerId: string,
     since: Date,
     alsoOnlineIds: string[],
+    options?: OnlinePeopleQueryOptions,
   ): Promise<PostAuthorViewRecord[]> {
     const activity: Prisma.UserWhereInput[] = [recentPresenceWhere(since)];
     if (alsoOnlineIds.length > 0) {
       activity.push({ id: { in: alsoOnlineIds.slice(0, 500) } });
     }
+    const whereFilters: Prisma.UserWhereInput[] = [
+      visibleUserCardWhere(viewerId),
+      { id: { not: viewerId } },
+      { hideOnline: false },
+      { isPrivateAccount: false },
+      {
+        reportsAgainst: {
+          none: { reporterId: viewerId },
+        },
+      },
+      { OR: activity },
+    ];
+    if (options?.genders?.length) {
+      whereFilters.push({ gender: { in: options.genders } });
+    }
     const rows = await this.database.user.findMany({
       where: {
-        AND: [
-          visibleUserCardWhere(viewerId),
-          { id: { not: viewerId } },
-          { hideOnline: false },
-          { isPrivateAccount: false },
-          { OR: activity },
-        ],
+        AND: whereFilters,
       },
       orderBy: [
         { lastSeenAt: { sort: "desc", nulls: "last" } },

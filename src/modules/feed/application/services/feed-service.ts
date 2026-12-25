@@ -1,11 +1,15 @@
 import type { AgeRange, Gender } from "@prisma/client";
 
 import type { AppConfig } from "../../../../config/env.js";
-import { listOnlineUserIds } from "../../../chat/realtime/presence-registry.js";
+import {
+  isUserOnline,
+  listOnlineUserIds,
+} from "../../../chat/realtime/presence-registry.js";
 import { AppError } from "../../../../shared/errors/app-error.js";
 import {
   presentPost,
   presentPublicAuthor,
+  type PostAuthorViewRecord,
 } from "../../../posts/application/post-view.js";
 import type {
   FeedPostRecord,
@@ -147,15 +151,55 @@ export class FeedService {
     );
   }
 
-  async listOnlinePeople(viewerId: string): Promise<object[]> {
-    const since = new Date(Date.now() - 60 * 60 * 1000);
+  async listOnlinePeople(
+    viewerId: string,
+    options?: { genders?: Gender[] },
+  ): Promise<object[]> {
+    const recent1h = new Date(Date.now() - 60 * 60 * 1000);
+    const recent7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const alsoOnlineIds = listOnlineUserIds().filter((id) => id !== viewerId);
-    const people = await this.repository.getOnlinePeople(
+    const onlineSet = new Set(alsoOnlineIds);
+
+    const explicitGenders = options?.genders?.length ? options.genders : undefined;
+    const viewerGender = explicitGenders
+      ? null
+      : ((await this.repository.getViewerGender?.(viewerId)) ?? null);
+    const preferredGender = explicitGenders
+      ? null
+      : preferredOnlineGenderForViewer(viewerGender);
+    const effectiveGenders =
+      explicitGenders ?? (preferredGender ? [preferredGender] : undefined);
+    const repoOptions = effectiveGenders ? { genders: effectiveGenders } : undefined;
+
+    const primaryRows = await this.repository.getOnlinePeople(
       viewerId,
-      since,
+      recent1h,
       alsoOnlineIds,
+      repoOptions,
     );
-    return people.map((person) => presentPublicAuthor(person, this.config));
+    let ranked = rankOnlinePeople(primaryRows, {
+      viewerId,
+      onlineIds: onlineSet,
+      ...(effectiveGenders ? { targetGenders: effectiveGenders } : {}),
+    });
+
+    // Smoothly fall back to recently online matching profiles when few/none are
+    // live right now so the Online screen is never unnecessarily empty.
+    if (ranked.length < 12) {
+      const fallbackRows = await this.repository.getOnlinePeople(
+        viewerId,
+        recent7d,
+        alsoOnlineIds,
+        repoOptions,
+      );
+      ranked = rankOnlinePeople([...primaryRows, ...fallbackRows], {
+        viewerId,
+        onlineIds: onlineSet,
+        ...(effectiveGenders ? { targetGenders: effectiveGenders } : {}),
+      });
+    }
+
+    return ranked.map((person) => presentPublicAuthor(person, this.config));
   }
 
   private pageFromChronological(
@@ -238,4 +282,53 @@ function requireViewer(viewerId: string | undefined): string {
     throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
   }
   return viewerId;
+}
+
+export function preferredOnlineGenderForViewer(
+  gender: Gender | null | undefined,
+): Gender | null {
+  if (gender === "MALE") return "FEMALE";
+  if (gender === "FEMALE") return "MALE";
+  return null;
+}
+
+export function rankOnlinePeople(
+  candidates: PostAuthorViewRecord[],
+  options: {
+    viewerId: string;
+    onlineIds: ReadonlySet<string>;
+    targetGenders?: Gender[];
+  },
+): PostAuthorViewRecord[] {
+  const allowedGenders =
+    options.targetGenders && options.targetGenders.length > 0
+      ? new Set(options.targetGenders)
+      : null;
+  const deduped = new Map<string, PostAuthorViewRecord>();
+
+  for (const person of candidates) {
+    if (person.id === options.viewerId) continue;
+    if (person.hideOnline) continue;
+    if (allowedGenders && !allowedGenders.has(person.gender)) continue;
+    if (!deduped.has(person.id)) {
+      deduped.set(person.id, person);
+    }
+  }
+
+  const isLiveOnline = (person: PostAuthorViewRecord): boolean =>
+    options.onlineIds.has(person.id) || isUserOnline(person.id);
+
+  return [...deduped.values()].sort((a, b) => {
+    const aOnline = isLiveOnline(a) ? 1 : 0;
+    const bOnline = isLiveOnline(b) ? 1 : 0;
+    if (bOnline !== aOnline) return bOnline - aOnline;
+
+    const aSeen = a.lastSeenAt?.getTime() ?? (aOnline ? a.createdAt.getTime() : -1);
+    const bSeen = b.lastSeenAt?.getTime() ?? (bOnline ? b.createdAt.getTime() : -1);
+    if (bSeen !== aSeen) return bSeen - aSeen;
+
+    const byCreated = b.createdAt.getTime() - a.createdAt.getTime();
+    if (byCreated !== 0) return byCreated;
+    return b.id.localeCompare(a.id);
+  });
 }

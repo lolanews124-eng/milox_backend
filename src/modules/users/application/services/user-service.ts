@@ -20,8 +20,10 @@ import { AppError } from "../../../../shared/errors/app-error.js";
 import { computeProfileHealth } from "../../../moderation/application/profile-health.js";
 import {
   resolveUserEntitlements,
+  resolveUserMembershipSummary,
   syncUserPremiumState,
   type UserEntitlements,
+  type UserMembershipSummary,
 } from "../../../premium/application/entitlements.js";
 import { MILOX_OFFICIAL_USERNAME } from "../../../official-chat/official-chat-config.js";
 import {
@@ -106,7 +108,12 @@ export class UserService {
       userId,
       this.config.INTEREST_DAILY_LIMIT,
     );
-    return mapPrivateProfile(user, this.config, entitlements);
+    const membership = await resolveUserMembershipSummary(
+      this.database,
+      userId,
+      entitlements,
+    );
+    return mapPrivateProfile(user, this.config, entitlements, membership);
   }
 
   async getProfileHealth(userId: string): Promise<object> {
@@ -636,14 +643,21 @@ export class UserService {
     try {
       const updated = await this.repository.updateProfile(userId, data);
       await this.publishProfilePhotoUpdatePosts(current, input);
+      const entitlements = await resolveUserEntitlements(
+        this.database,
+        userId,
+        this.config.INTEREST_DAILY_LIMIT,
+      );
+      const membership = await resolveUserMembershipSummary(
+        this.database,
+        userId,
+        entitlements,
+      );
       return mapPrivateProfile(
         updated,
         this.config,
-        await resolveUserEntitlements(
-          this.database,
-          userId,
-          this.config.INTEREST_DAILY_LIMIT,
-        ),
+        entitlements,
+        membership,
       );
     } catch (error: unknown) {
       if (error instanceof DuplicateUsernameError) {
@@ -670,14 +684,21 @@ export class UserService {
   ): Promise<object> {
     await this.requireActiveUser(userId);
     const updated = await this.repository.updatePrivacy(userId, settings);
+    const entitlements = await resolveUserEntitlements(
+      this.database,
+      userId,
+      this.config.INTEREST_DAILY_LIMIT,
+    );
+    const membership = await resolveUserMembershipSummary(
+      this.database,
+      userId,
+      entitlements,
+    );
     return mapPrivateProfile(
       updated,
       this.config,
-      await resolveUserEntitlements(
-        this.database,
-        userId,
-        this.config.INTEREST_DAILY_LIMIT,
-      ),
+      entitlements,
+      membership,
     );
   }
 
@@ -853,6 +874,7 @@ function mapPrivateProfile(
   user: UserProfileRecord,
   config: AppConfig,
   entitlements: UserEntitlements,
+  membership?: UserMembershipSummary,
 ): object {
   const relation: ViewerRelation = {
     isSelf: true,
@@ -919,6 +941,12 @@ function mapPrivateProfile(
     premiumPlanCode: entitlements.planCode,
     premiumPlanName: entitlements.planName,
     premiumBadgeLabel: entitlements.features.badgeLabel,
+    membershipStatus:
+      membership?.membershipStatus ??
+      (entitlements.isPremium ? "ACTIVE" : "FREE"),
+    lastExpiredPlanName: membership?.lastExpiredPlanName ?? null,
+    lastExpiredPlanCode: membership?.lastExpiredPlanCode ?? null,
+    lastExpiredAt: membership?.lastExpiredAt ?? null,
     entitlements: entitlements.features,
   };
 }

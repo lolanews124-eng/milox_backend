@@ -25,6 +25,15 @@ export interface UserEntitlements {
   features: PremiumFeatures;
 }
 
+export type MembershipStatus = "ACTIVE" | "EXPIRED" | "FREE";
+
+export interface UserMembershipSummary {
+  membershipStatus: MembershipStatus;
+  lastExpiredPlanName: string | null;
+  lastExpiredPlanCode: string | null;
+  lastExpiredAt: string | null;
+}
+
 const UNLIMITED_INTERESTS = 9999;
 
 export function hasUnlimitedInterests(dailyInterestLimit: number): boolean {
@@ -274,6 +283,51 @@ export async function resolveUserEntitlements(
   }
 
   return entitlementsFromPlan(subscription.plan, subscription.endsAt);
+}
+
+export async function resolveUserMembershipSummary(
+  database: PrismaClient,
+  userId: string,
+  activeEntitlements: UserEntitlements,
+  now = new Date(),
+): Promise<UserMembershipSummary> {
+  if (activeEntitlements.isPremium) {
+    return {
+      membershipStatus: "ACTIVE",
+      lastExpiredPlanName: null,
+      lastExpiredPlanCode: null,
+      lastExpiredAt: null,
+    };
+  }
+
+  const lastExpired = await database.userSubscription.findFirst({
+    where: {
+      userId,
+      endsAt: { lte: now },
+      plan: { tier: { not: "FREE" } },
+    },
+    orderBy: [{ endsAt: "desc" }],
+    select: {
+      endsAt: true,
+      plan: { select: { name: true, code: true } },
+    },
+  });
+
+  if (!lastExpired) {
+    return {
+      membershipStatus: "FREE",
+      lastExpiredPlanName: null,
+      lastExpiredPlanCode: null,
+      lastExpiredAt: null,
+    };
+  }
+
+  return {
+    membershipStatus: "EXPIRED",
+    lastExpiredPlanName: lastExpired.plan.name,
+    lastExpiredPlanCode: lastExpired.plan.code,
+    lastExpiredAt: lastExpired.endsAt.toISOString(),
+  };
 }
 
 export async function syncUserPremiumState(

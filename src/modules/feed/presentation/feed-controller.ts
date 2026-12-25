@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 
 import { AppError } from "../../../shared/errors/app-error.js";
-import { discoverQuerySchema } from "./discover-query.js";
+import { discoverQuerySchema, onlinePeopleQuerySchema } from "./discover-query.js";
 import { feedQuerySchema } from "./feed-query.js";
 import type {
   FeedKind,
@@ -32,7 +32,11 @@ export class FeedController {
     if (!request.auth) {
       throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
     }
-    const items = await this.feeds.listOnlinePeople(request.auth.userId);
+    const query = onlinePeopleQuerySchema.parse(request.query);
+    const items = await this.feeds.listOnlinePeople(
+      request.auth.userId,
+      query.gender ? { genders: query.gender } : undefined,
+    );
     response.status(200).json({
       success: true,
       data: { items },

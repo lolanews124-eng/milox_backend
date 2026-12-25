@@ -17,6 +17,7 @@ export class UserController {
 
   getMe = async (request: Request, response: Response): Promise<void> => {
     const userId = requireUserId(request);
+    response.setHeader("Cache-Control", "private, no-store");
     response.status(200).json(
       successEnvelope(
         request,
@@ -40,6 +41,7 @@ export class UserController {
     response: Response,
   ): Promise<void> => {
     const userId = requireUserId(request);
+    response.setHeader("Cache-Control", "private, no-store");
     response.status(200).json(
       successEnvelope(request, await this.users.getEntitlements(userId)),
     );

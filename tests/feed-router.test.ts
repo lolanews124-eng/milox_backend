@@ -111,6 +111,22 @@ describe("feed HTTP contract", () => {
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe("VALIDATION_ERROR");
   });
+
+  it("passes explicit gender filters on /feed/online", async () => {
+    const repository = createRepository();
+    vi.mocked(repository.getOnlinePeople).mockResolvedValue([]);
+    const response = await request(createTestApp(repository)).get(
+      "/api/v1/feed/online?gender=FEMALE,NON_BINARY",
+    );
+
+    expect(response.status).toBe(200);
+    expect(repository.getOnlinePeople).toHaveBeenCalledWith(
+      "8b4dd0d9-7a0d-4d75-a4ad-cb1ca37924e9",
+      expect.any(Date),
+      expect.any(Array),
+      { genders: ["FEMALE", "NON_BINARY"] },
+    );
+  });
 });
 
 function createTestApp(repository: FeedRepository) {

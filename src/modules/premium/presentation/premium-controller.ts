@@ -165,6 +165,7 @@ export class PremiumController {
     if (!userId) {
       throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
     }
+    response.setHeader("Cache-Control", "private, no-store");
     const entitlements = await resolveUserEntitlements(this.database, userId);
     response.status(200).json({
       success: true,
