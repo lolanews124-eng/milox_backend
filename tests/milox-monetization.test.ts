@@ -16,6 +16,8 @@ import { InterestService } from "../src/modules/interests/application/services/i
 import { CheckoutService } from "../src/modules/payments/application/checkout-service.js";
 import { GooglePlayService } from "../src/modules/payments/application/google-play-service.js";
 import { PaypalService } from "../src/modules/payments/application/paypal-service.js";
+import { RazorpayService } from "../src/modules/payments/application/razorpay-service.js";
+import { SubscriptionExpiryWorker } from "../src/jobs/premium/subscription-expiry-worker.js";
 import type { GooglePlayBillingGateway } from "../src/modules/payments/infrastructure/google-play-client.js";
 import { VerifiedBadgeService } from "../src/modules/premium/application/verified-badge-service.js";
 import { AppError } from "../src/shared/errors/app-error.js";
@@ -263,6 +265,7 @@ function createStore() {
     },
     user: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => users.get(where.id) ?? null),
+      findMany: vi.fn(async () => []),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const u = users.get(where.id)!;
         Object.assign(u, data);
@@ -356,11 +359,21 @@ function createStore() {
           (s) =>
             (!where.userId || s.userId === where.userId) &&
             (!where.googlePlayPurchaseId || s.googlePlayPurchaseId === where.googlePlayPurchaseId) &&
-            (!where.status || s.status === where.status),
+            (!where.status || s.status === where.status) &&
+            (!(where.endsAt as { gt?: Date } | undefined)?.gt ||
+              (s.endsAt instanceof Date && s.endsAt > (where.endsAt as { gt: Date }).gt)),
         );
         if (!found) return null;
         const plan = plans.find((p) => p.id === found.planId)!;
         return { ...found, plan };
+      }),
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const lte = (where.endsAt as { lte?: Date } | undefined)?.lte;
+        return subscriptions.filter(
+          (s) =>
+            (!where.status || s.status === where.status) &&
+            (!lte || (s.endsAt instanceof Date && s.endsAt <= lte)),
+        );
       }),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: nextId(), ...data, createdAt: new Date(), updatedAt: new Date() };
@@ -374,8 +387,12 @@ function createStore() {
       }),
       updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
         let count = 0;
+        const ids = (where.id as { in?: string[] } | undefined)?.in;
         for (const s of subscriptions) {
-          if (s.userId === where.userId && (!where.googlePlayPurchaseId || s.googlePlayPurchaseId === where.googlePlayPurchaseId)) {
+          const matchesId = !ids || ids.includes(String(s.id));
+          const matchesUser = !where.userId || s.userId === where.userId;
+          const matchesGp = !where.googlePlayPurchaseId || s.googlePlayPurchaseId === where.googlePlayPurchaseId;
+          if (matchesId && matchesUser && matchesGp) {
             Object.assign(s, data);
             count += 1;
           }
@@ -424,9 +441,15 @@ function createStore() {
       }),
     },
     paypalCheckout: {
-      findUnique: vi.fn(async ({ where }: { where: { id?: string } }) =>
-        where.id ? (checkouts.get(where.id) ?? null) : null,
-      ),
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; paypalOrderId?: string } }) => {
+        if (where.id) return checkouts.get(where.id) ?? null;
+        if (where.paypalOrderId) {
+          for (const row of checkouts.values()) {
+            if (row.paypalOrderId === where.paypalOrderId) return row;
+          }
+        }
+        return null;
+      }),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: String(data.id ?? nextId()), ...data, createdAt: new Date(), updatedAt: new Date() };
         checkouts.set(String(row.id), row);
@@ -830,5 +853,112 @@ describe("Milox monetization, interest rules, recharge packs & lifetime verified
     // Replaying capture does NOT double-credit
     await paypalSvc.fulfillExternalCapture(created.checkoutId, "PAYPAL_CAP_1");
     expect(store.wallets.get("u-intl")?.balance).toBe(1000);
+  });
+
+  it("validates Razorpay signature/amount/status and credits once across verify and duplicate webhooks", async () => {
+    const store = createStore();
+    const paypalSvc = new PaypalService(
+      store.db,
+      makeConfig(),
+      { requireConfigured: async () => undefined } as never,
+      new VerifiedBadgeService(store.db),
+    );
+    const mockRzpClient = {
+      isConfigured: async () => true,
+      runtime: async () => ({ keyId: "rzp_test", keySecret: "sec", webhookSecret: "whsec" }),
+      requireConfigured: async () => ({ keyId: "rzp_test", keySecret: "sec", webhookSecret: "whsec" }),
+      createOrder: vi.fn(async ({ amountMinor }: { amountMinor: number }) => ({
+        id: "order_growth_250",
+        amount: amountMinor,
+      })),
+      verifyPaymentSignature: vi.fn(({ signature }: { signature: string }) => signature === "valid_sig"),
+      verifyWebhookSignature: vi.fn((_body: string, sig: string) => sig === "valid_wh_sig"),
+      fetchPayment: vi.fn(async (paymentId: string) =>
+        paymentId === "pay_mismatch"
+          ? { id: paymentId, order_id: "order_growth_250", status: "captured", amount: 9900, currency: "INR" }
+          : { id: paymentId, order_id: "order_growth_250", status: "captured", amount: 25000, currency: "INR" },
+      ),
+    };
+    const rzp = new RazorpayService(store.db, makeConfig(), mockRzpClient as never, paypalSvc);
+
+    const created = await rzp.createCheckout(
+      "u-india",
+      { kind: "POINT_PACK", packId: "pack-250" },
+      { country: "India", chargeCurrency: "INR", usdInrRate: 100 },
+    );
+    expect(created.amountMinor).toBe(25000);
+
+    // Invalid signature rejected fail-closed without crediting
+    await expect(
+      rzp.verifyAndFulfill({
+        orderId: "order_growth_250",
+        paymentId: "pay_ok",
+        signature: "bad_sig",
+        userId: "u-india",
+      }),
+    ).rejects.toMatchObject({ code: "RAZORPAY_SIGNATURE_INVALID", statusCode: 400 });
+    expect(store.wallets.get("u-india")?.balance).toBe(0);
+
+    // Amount mismatch rejected fail-closed without crediting
+    await expect(
+      rzp.verifyAndFulfill({
+        orderId: "order_growth_250",
+        paymentId: "pay_mismatch",
+        signature: "valid_sig",
+        userId: "u-india",
+      }),
+    ).rejects.toMatchObject({ code: "RAZORPAY_AMOUNT_MISMATCH", statusCode: 409 });
+    expect(store.wallets.get("u-india")?.balance).toBe(0);
+
+    // Valid verify credits 3,000 points once
+    await rzp.verifyAndFulfill({
+      orderId: "order_growth_250",
+      paymentId: "pay_ok",
+      signature: "valid_sig",
+      userId: "u-india",
+    });
+    expect(store.wallets.get("u-india")?.balance).toBe(3000);
+
+    // Duplicate client verify & duplicate webhook never double-credit
+    await rzp.verifyAndFulfill({
+      orderId: "order_growth_250",
+      paymentId: "pay_ok",
+      signature: "valid_sig",
+      userId: "u-india",
+    });
+    await rzp.handleWebhook(
+      JSON.stringify({
+        event: "payment.captured",
+        payload: { payment: { entity: { id: "pay_ok", order_id: "order_growth_250", status: "captured" } } },
+      }),
+      "valid_wh_sig",
+    );
+    expect(store.wallets.get("u-india")?.balance).toBe(3000);
+  });
+
+  it("revokes expired subscription entitlement via expiry worker while keeping credited wallet points", async () => {
+    const store = createStore();
+    const gp = new GooglePlayService(store.db, makeConfig(), createGateway(), new VerifiedBadgeService(store.db));
+    await gp.verifyAndFulfill("u-india", {
+      productId: "milox_connect",
+      basePlanId: "yearly",
+      purchaseToken: "tok-connect-expire-test",
+      packageName: "com.milox.milox_mobile",
+    });
+    expect(store.wallets.get("u-india")?.balance).toBe(10000);
+    expect(store.users.get("u-india")?.isVerifiedBadge).toBe(true);
+
+    // Fast-forward subscription expiry (and matching badge expiry) in store and run expiry worker
+    const expiredAt = new Date(Date.now() - 60_000);
+    store.subscriptions[0]!.endsAt = expiredAt;
+    store.users.get("u-india")!.verifiedBadgeExpiresAt = expiredAt;
+    const worker = new SubscriptionExpiryWorker(store.db, { SUBSCRIPTION_EXPIRY_POLL_MS: 60_000 } as AppConfig);
+    await worker.tick();
+
+    expect(store.subscriptions[0]?.status).toBe(SubscriptionStatus.EXPIRED);
+    expect(store.users.get("u-india")?.premiumTier).toBe("FREE");
+    expect(store.users.get("u-india")?.isVerifiedBadge).toBe(false);
+    // Credited subscription points MUST NOT be removed on expiry!
+    expect(store.wallets.get("u-india")?.balance).toBe(10000);
   });
 });
