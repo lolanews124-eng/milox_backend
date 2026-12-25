@@ -134,6 +134,17 @@ function createStore() {
           googlePlayBasePlanId: "yearly",
           googlePlayProductType: GooglePlayProductType.SUBSCRIPTION_PREPAID,
         },
+        {
+          id: "pp-plus-ot",
+          planId: "plan-plus",
+          billingCycle: PremiumBillingCycle.ONE_TIME,
+          priceCents: 7990,
+          durationDays: 3650,
+          isActive: true,
+          googlePlayProductId: "milox_plus_one_time",
+          googlePlayBasePlanId: null,
+          googlePlayProductType: GooglePlayProductType.NON_CONSUMABLE,
+        },
       ],
     },
     {
@@ -1075,5 +1086,43 @@ describe("Milox monetization, interest rules, recharge packs & lifetime verified
     const intlConnect = intlResBody?.data.items.find((p) => p.code === "MILOX_CONNECT");
     expect(intlPlus?.prices.find((pr) => pr.billingCycle === "YEARLY")?.priceCents).toBe(1990);
     expect(intlConnect?.prices.find((pr) => pr.billingCycle === "YEARLY")?.priceCents).toBe(19999);
+  });
+
+  it("verifies and restores 3650-day ONE_TIME (NON_CONSUMABLE) plan without shifting expiry or double-crediting points", async () => {
+    const store = createStore();
+    const gateway = createGateway();
+    const gp = new GooglePlayService(store.db, makeConfig(), gateway, new VerifiedBadgeService(store.db));
+
+    const first = await gp.verifyAndFulfill("u-india", {
+      productId: "milox_plus_one_time",
+      purchaseToken: "tok-plus-3650-1",
+      packageName: "com.milox.milox_mobile",
+      kind: "PREMIUM",
+      planId: "plan-plus",
+      billingCycle: PremiumBillingCycle.ONE_TIME,
+    });
+    expect(first.fulfilled).toBe(true);
+    expect(first.pointsCredited).toBe(1000);
+    expect(store.wallets.get("u-india")?.balance).toBe(1000);
+
+    const createdSub = store.subscriptions[0]!;
+    const originalEndsAt = (createdSub.endsAt as Date).getTime();
+    const expectedMinMs = Date.now() + 3649 * 86_400_000;
+    expect(originalEndsAt).toBeGreaterThan(expectedMinMs);
+
+    // Simulate restore purchases called later (even if purchase.entitlementExpiresAt < new now+3650d)
+    const purchaseRow = Array.from(store.purchases.values())[0]!;
+    purchaseRow.entitlementExpiresAt = new Date(originalEndsAt - 5 * 86_400_000);
+    const restored = await gp.restorePurchases("u-india", [
+      {
+        productId: "milox_plus_one_time",
+        purchaseToken: "tok-plus-3650-1",
+        packageName: "com.milox.milox_mobile",
+      },
+    ]);
+    expect(restored.items[0]?.fulfilled).toBe(true);
+    expect(store.wallets.get("u-india")?.balance).toBe(1000);
+    // Subscription endsAt must NOT shift forward on restore
+    expect((store.subscriptions[0]!.endsAt as Date).getTime()).toBe(originalEndsAt);
   });
 });

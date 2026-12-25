@@ -1000,6 +1000,7 @@ export class GooglePlayService {
       const wasFulfilledSameExpiry =
         Boolean(purchase?.fulfilledAt) &&
         (params.catalog.kind !== "PREMIUM" ||
+          params.catalog.productType === GooglePlayProductType.NON_CONSUMABLE ||
           !params.entitlementExpiresAt ||
           (purchase?.entitlementExpiresAt != null &&
             purchase.entitlementExpiresAt.getTime() >=
