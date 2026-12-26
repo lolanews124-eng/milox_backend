@@ -59,7 +59,8 @@ function previewForNotification(
       notification.type === "INTEREST_RECEIVED" ||
       notification.type === "INTEREST_ACCEPTED" ||
       notification.type === "NEW_FOLLOWER" ||
-      notification.type === "FOLLOW_REQUEST"
+      notification.type === "FOLLOW_REQUEST" ||
+      notification.type === "NEW_STRIKE"
     )
   ) {
     return {

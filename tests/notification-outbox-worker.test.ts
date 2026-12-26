@@ -49,6 +49,40 @@ describe("NotificationOutboxWorker", () => {
     );
   });
 
+  it("persists and emits a strike notification", async () => {
+    const event = eventFixture("strike.received", {
+      actorId,
+      recipientId,
+      postId,
+      strikeId: "7c2e1d90-4b3a-4f11-9c8e-2a1b0c9d8e7f",
+      strikeKind: "DIAMOND",
+    });
+    const harness = createHarness(event);
+    vi.mocked(harness.notifications.createFromEvent).mockResolvedValue({
+      id: "notification-id",
+      type: "NEW_STRIKE",
+      payload: { postId, strikeKind: "DIAMOND" },
+    });
+
+    await harness.worker.tick();
+
+    expect(harness.notifications.createFromEvent).toHaveBeenCalledWith({
+      sourceEventId: event.id,
+      recipientId,
+      actorId,
+      type: "NEW_STRIKE",
+      payload: {
+        postId,
+        strikeId: "7c2e1d90-4b3a-4f11-9c8e-2a1b0c9d8e7f",
+        strikeKind: "DIAMOND",
+      },
+    });
+    expect(harness.emit).toHaveBeenCalledWith(
+      "notification:new",
+      expect.objectContaining({ type: "NEW_STRIKE" }),
+    );
+  });
+
   it("suppresses new-message notifications for muted recipients", async () => {
     const event = eventFixture("message.created", {
       messageId: "a04189bc-c1f2-4da2-bef8-c8289b5ad4a1",

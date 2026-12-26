@@ -31,6 +31,8 @@ const directPayloadSchema = z.object({
   transferId: z.uuid().optional(),
   requestId: z.uuid().optional(),
   amount: z.number().int().positive().optional(),
+  strikeId: z.uuid().optional(),
+  strikeKind: z.enum(["FIRE", "LOVE", "LIGHTNING", "DIAMOND", "ROYAL"]).optional(),
 });
 const matchPayloadSchema = z.object({
   matchId: z.uuid(),
@@ -89,6 +91,7 @@ const NOTIFICATION_EVENTS = [
   "points.request_accepted",
   "points.request_declined",
   "support.reply",
+  "strike.received",
 ];
 
 interface NotificationJob {
@@ -414,6 +417,7 @@ function notificationTypeFor(eventType: string): NotificationType | null {
     "points.requested": NotificationType.POINTS_REQUESTED,
     "points.request_accepted": NotificationType.POINTS_REQUEST_ACCEPTED,
     "points.request_declined": NotificationType.POINTS_REQUEST_DECLINED,
+    "strike.received": NotificationType.NEW_STRIKE,
   };
   return mapping[eventType] ?? null;
 }
@@ -433,6 +437,8 @@ function directNotificationPayload(
     ...(payload.transferId ? { transferId: payload.transferId } : {}),
     ...(payload.requestId ? { requestId: payload.requestId } : {}),
     ...(typeof payload.amount === "number" ? { amount: payload.amount } : {}),
+    ...(payload.strikeId ? { strikeId: payload.strikeId } : {}),
+    ...(payload.strikeKind ? { strikeKind: payload.strikeKind } : {}),
     ...(eventType === "follow.accepted"
       ? { code: "FOLLOW_ACCEPTED" }
       : {}),

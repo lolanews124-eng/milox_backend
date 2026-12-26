@@ -155,6 +155,7 @@ enum NotificationType {
   POINTS_REQUEST_ACCEPTED
   POINTS_REQUEST_DECLINED
   SUPPORT_REPLY
+  NEW_STRIKE
 }
 
 enum SupportTicketCategory {

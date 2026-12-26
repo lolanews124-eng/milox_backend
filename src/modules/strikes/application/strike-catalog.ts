@@ -106,10 +106,20 @@ export function presentStrikeTotals(row: {
   strikeCount: number;
   strikePeopleCount: number;
   topStrikeType: SocialStrikeKind | null;
+  fireStrikeCount: number;
+  loveStrikeCount: number;
+  lightningStrikeCount: number;
+  diamondStrikeCount: number;
+  royalStrikeCount: number;
 } {
   return {
     strikeCount: row.strikeCount ?? 0,
     strikePeopleCount: row.strikePeopleCount ?? 0,
     topStrikeType: resolveTopStrikeKind(row),
+    fireStrikeCount: row.fireStrikeCount ?? 0,
+    loveStrikeCount: row.loveStrikeCount ?? 0,
+    lightningStrikeCount: row.lightningStrikeCount ?? 0,
+    diamondStrikeCount: row.diamondStrikeCount ?? 0,
+    royalStrikeCount: row.royalStrikeCount ?? 0,
   };
 }

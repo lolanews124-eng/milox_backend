@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  presentStrikeTotals,
   resolveTopStrikeKind,
   SOCIAL_STRIKE_COSTS,
 } from "../src/modules/strikes/application/strike-catalog.js";
@@ -42,5 +43,28 @@ describe("strike catalog", () => {
 
   it("returns null when nobody has sent a strike", () => {
     expect(resolveTopStrikeKind({})).toBeNull();
+  });
+
+  it("exposes the total received for every strike type", () => {
+    expect(
+      presentStrikeTotals({
+        strikeCount: 6,
+        strikePeopleCount: 2,
+        fireStrikeCount: 3,
+        loveStrikeCount: 1,
+        lightningStrikeCount: 0,
+        diamondStrikeCount: 2,
+        royalStrikeCount: 0,
+      }),
+    ).toEqual({
+      strikeCount: 6,
+      strikePeopleCount: 2,
+      topStrikeType: "FIRE",
+      fireStrikeCount: 3,
+      loveStrikeCount: 1,
+      lightningStrikeCount: 0,
+      diamondStrikeCount: 2,
+      royalStrikeCount: 0,
+    });
   });
 });

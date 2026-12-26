@@ -98,7 +98,7 @@ export const DEFAULT_SUPPORT_FAQ: DefaultFaqCategory[] = [
       {
         slug: "discover",
         title: "How does Discover work?",
-        body: "Open Discover to browse people on Milox.\n\nYou can view a profile, follow someone, send interest, or send a Strike. If you already matched, the profile shows Send Message instead of interest.\n\nKeep your own profile complete so others can find you too.",
+        body: "Open Discover to browse people on Milox.\n\nYou can view a profile, follow someone, send interest, or send a Spark. If you already matched, the profile shows Send Message instead of interest.\n\nKeep your own profile complete so others can find you too.",
       },
       {
         slug: "send-interest",
@@ -123,12 +123,12 @@ export const DEFAULT_SUPPORT_FAQ: DefaultFaqCategory[] = [
       {
         slug: "posts-stories-reels",
         title: "What are posts, stories, and Reels?",
-        body: "Posts are photos or text you share on your profile and the feed. You can like, comment, save, and send a Strike on a post.\n\nStories are short updates that appear for a limited time.\n\nReels are short videos. You can watch approved Reels on Android and on the website. Uploading a Reel is available in the Android app. Reels are reviewed before other people see them.\n\nIf a post, story, or Reel breaks the rules, open the three-dot menu and report it.",
+        body: "Posts are photos or text you share on your profile and the feed. You can like, comment, save, and send a Spark on a post.\n\nStories are short updates that appear for a limited time.\n\nReels are short videos. You can watch approved Reels on Android and on the website. Uploading a Reel is available in the Android app. Reels are reviewed before other people see them.\n\nIf a post, story, or Reel breaks the rules, open the three-dot menu and report it.",
       },
       {
         slug: "strikes",
-        title: "What are Strikes?",
-        body: "A Strike is a Points reaction you can send on a profile or post. Open Send Strike, pick a type, and confirm.\n\nEach Strike type uses a different number of Milox Points. The cost is shown before you send. Strikes are a way to stand out. They do not open chat by themselves.\n\nMake sure you have enough Points. You can check your balance in Settings → Milox Points.",
+        title: "What are Sparks?",
+        body: "A Spark is a Points gift you can send on a profile or post. Open Send Spark, pick a type, and confirm.\n\nEach Spark type uses a different number of Milox Points. The cost is shown before you send. Sparks are a way to stand out. They do not open chat by themselves.\n\nMake sure you have enough Points. You can check your balance in Settings → Milox Points.",
       },
       {
         slug: "video-calls",
@@ -149,7 +149,7 @@ export const DEFAULT_SUPPORT_FAQ: DefaultFaqCategory[] = [
       {
         slug: "what-are-points",
         title: "What are Milox Points?",
-        body: "Milox Points are the in-app balance used for some actions, such as sending interest after free daily interests, sending Strikes, and video calls when a per-minute cost is shown.\n\nNew accounts receive a welcome bonus of 500 Milox Points.\n\nOpen Settings → Milox Points to see your balance, history, check-in, and buy options. Chat replies after a match do not cost Points.",
+        body: "Milox Points are the in-app balance used for some actions, such as sending interest after free daily interests, sending Sparks, and video calls when a per-minute cost is shown.\n\nNew accounts receive a welcome bonus of 500 Milox Points.\n\nOpen Settings → Milox Points to see your balance, history, check-in, and buy options. Chat replies after a match do not cost Points.",
       },
       {
         slug: "earn-points",

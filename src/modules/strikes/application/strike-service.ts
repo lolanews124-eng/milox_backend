@@ -68,7 +68,7 @@ export class StrikeService {
     if (post.authorId === input.senderId) {
       throw new AppError(
         "CANNOT_STRIKE_SELF",
-        "You cannot send a strike to yourself",
+        "You cannot send a Spark to yourself",
         400,
       );
     }
@@ -128,7 +128,7 @@ export class StrikeService {
     if (recipient.id === input.senderId) {
       throw new AppError(
         "CANNOT_STRIKE_SELF",
-        "You cannot send a strike to yourself",
+        "You cannot send a Spark to yourself",
         400,
       );
     }
@@ -173,7 +173,7 @@ export class StrikeService {
           idempotencyKey: `strike:${input.senderId}:${input.idempotencyKey}`,
           referenceType: "strike",
           referenceId: strike.id,
-          description: `${SOCIAL_STRIKE_LABELS[input.kind]} strike sent`,
+          description: `${SOCIAL_STRIKE_LABELS[input.kind]} Spark sent`,
         });
 
         if (input.postId) {
@@ -224,6 +224,21 @@ export class StrikeService {
           throw new AppError("NOT_FOUND", "User not found", 404);
         }
 
+        await tx.outboxEvent.create({
+          data: {
+            eventType: "strike.received",
+            aggregateType: input.postId ? "post" : "user",
+            aggregateId: input.postId ?? input.recipientId,
+            payload: {
+              actorId: input.senderId,
+              recipientId: input.recipientId,
+              strikeId: strike.id,
+              strikeKind: input.kind,
+              ...(input.postId ? { postId: input.postId } : {}),
+            },
+          },
+        });
+
         return {
           strike,
           walletBalance: wallet?.balance ?? 0,
@@ -247,7 +262,7 @@ export class StrikeService {
       if (error instanceof InsufficientWalletBalanceError) {
         throw new AppError(
           "INSUFFICIENT_WALLET_BALANCE",
-          "Not enough Milox Points to send this strike",
+          "Not enough Milox Points to send this Spark",
           402,
         );
       }

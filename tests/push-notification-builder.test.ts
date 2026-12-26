@@ -69,4 +69,19 @@ describe("buildPushNotificationMessage", () => {
     expect(message.body).toBe("alex liked your post");
     expect(message.data.conversationId).toBeUndefined();
   });
+
+  it("builds a strike push that names the strike type", () => {
+    const message = buildPushNotificationMessage({
+      id: "strike-id",
+      type: "NEW_STRIKE",
+      actor: {
+        username: "alex",
+        displayName: "Alex",
+      },
+      payload: { postId: "post-id", strikeKind: "FIRE" },
+    });
+
+    expect(message.title).toBe("Milox");
+    expect(message.body).toBe("Alex sent you a 🔥 Fire Spark on your post");
+  });
 });

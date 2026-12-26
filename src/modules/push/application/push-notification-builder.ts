@@ -123,6 +123,7 @@ function notificationAction(notification: PresentedNotification): string {
     POINTS_REQUEST_ACCEPTED: `sent you ${pointsLabel}`,
     POINTS_REQUEST_DECLINED: "declined your points request",
     SUPPORT_REPLY: "replied to your support ticket",
+    NEW_STRIKE: strikeAction(payload),
     POST_MENTION:
       typeof payload.reelId === "string" && typeof payload.commentId === "string"
         ? "mentioned you in a comment"
@@ -131,6 +132,52 @@ function notificationAction(notification: PresentedNotification): string {
           : "mentioned you in a post",
   };
   return mapping[notification.type] ?? "sent you an update";
+}
+
+function strikeAction(payload: Record<string, unknown>): string {
+  const label = strikeKindLabel(payload.strikeKind);
+  const emoji = strikeKindEmoji(payload.strikeKind);
+  const target =
+    typeof payload.postId === "string" && payload.postId.length > 0
+      ? " on your post"
+      : "";
+  return label && emoji
+    ? `sent you a ${emoji} ${label} Spark${target}`
+    : `sent you a Spark${target}`;
+}
+
+function strikeKindLabel(value: unknown): string | null {
+  switch (value) {
+    case "FIRE":
+      return "Fire";
+    case "LOVE":
+      return "Love";
+    case "LIGHTNING":
+      return "Lightning";
+    case "DIAMOND":
+      return "Diamond";
+    case "ROYAL":
+      return "Royal";
+    default:
+      return null;
+  }
+}
+
+function strikeKindEmoji(value: unknown): string | null {
+  switch (value) {
+    case "FIRE":
+      return "🔥";
+    case "LOVE":
+      return "💗";
+    case "LIGHTNING":
+      return "⚡";
+    case "DIAMOND":
+      return "💎";
+    case "ROYAL":
+      return "👑";
+    default:
+      return null;
+  }
 }
 
 function switchSystemAction(payload: Record<string, unknown>): string {
