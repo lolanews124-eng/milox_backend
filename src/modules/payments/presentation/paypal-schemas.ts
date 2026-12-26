@@ -1,10 +1,13 @@
 import { z } from "zod";
 
+const paypalFundingSchema = z.enum(["PAYPAL", "CARD"]).optional();
+
 export const createPaypalCheckoutSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("POINT_PACK"),
       packId: z.uuid(),
+      paypalFunding: paypalFundingSchema,
     })
     .strict(),
   z
@@ -12,9 +15,15 @@ export const createPaypalCheckoutSchema = z.discriminatedUnion("kind", [
       kind: z.literal("PREMIUM"),
       planId: z.uuid(),
       billingCycle: z.enum(["MONTHLY", "YEARLY", "ONE_TIME"]),
+      paypalFunding: paypalFundingSchema,
     })
     .strict(),
-  z.object({ kind: z.literal("VERIFIED_BADGE") }).strict(),
+  z
+    .object({
+      kind: z.literal("VERIFIED_BADGE"),
+      paypalFunding: paypalFundingSchema,
+    })
+    .strict(),
 ]);
 
 export const verifyRazorpaySchema = z

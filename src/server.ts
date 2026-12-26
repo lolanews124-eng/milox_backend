@@ -11,6 +11,7 @@ import { ensureDefaultInterestTags } from "./infrastructure/interest-tags.js";
 import { ensureMiloxOfficialUser } from "./infrastructure/milox-official-user.js";
 import { notifyIndexNow } from "./infrastructure/indexnow.js";
 import { ensureLaunchBlogPost } from "./infrastructure/launch-blog-post.js";
+import { ensureDefaultSupportFaq } from "./modules/support/application/default-faq.js";
 import { CallLifecycleWorker } from "./jobs/calls/call-lifecycle-worker.js";
 import { ChatOutboxWorker } from "./jobs/chat/chat-outbox-worker.js";
 import { EmailWorker } from "./jobs/email/email-worker.js";
@@ -204,6 +205,17 @@ async function bootstrap(): Promise<void> {
     await ensureMiloxOfficialUser(prisma);
   } catch (error: unknown) {
     console.error("Could not ensure Milox Official user", error);
+  }
+
+  try {
+    const faq = await ensureDefaultSupportFaq(prisma);
+    if (faq.created) {
+      console.info(
+        `Default support FAQ created (${faq.categories} categories, ${faq.articles} articles)`,
+      );
+    }
+  } catch (error: unknown) {
+    console.error("Could not ensure default support FAQ", error);
   }
 
   try {

@@ -60,6 +60,14 @@ export interface ViewerOnlineContext {
   interestSlugs: string[];
 }
 
+export type ViewerInterestState = "none" | "pending" | "incoming" | "matched";
+
+export interface ViewerDiscoverRelation {
+  isMatched: boolean;
+  viewerInterestState: ViewerInterestState;
+  conversationId: string | null;
+}
+
 export interface FeedRepository {
   getLatest(query: FeedQuery): Promise<FeedPostRecord[]>;
   getFollowing(
@@ -80,6 +88,10 @@ export interface FeedRepository {
   ): Promise<PostAuthorViewRecord[]>;
   getViewerGender?(viewerId: string): Promise<Gender | null>;
   getViewerOnlineContext?(viewerId: string): Promise<ViewerOnlineContext>;
+  getViewerDiscoverRelations?(
+    viewerId: string,
+    userIds: string[],
+  ): Promise<Map<string, ViewerDiscoverRelation>>;
   passProfile(viewerId: string, targetId: string): Promise<void>;
   getPassedProfileIds(viewerId: string): Promise<string[]>;
   userExists(userId: string): Promise<boolean>;

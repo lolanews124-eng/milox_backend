@@ -29,6 +29,7 @@ export class GooglePlayVoidedWorker {
     this.running = true;
     try {
       await this.googlePlay.syncVoidedPurchases(48);
+      await this.googlePlay.retryUnacknowledgedPurchases();
     } finally {
       this.running = false;
     }

@@ -41,6 +41,13 @@ export interface UserProfileRecord {
   followerCount: number;
   followingCount: number;
   postCount: number;
+  strikeCount: number;
+  strikePeopleCount: number;
+  fireStrikeCount: number;
+  loveStrikeCount: number;
+  lightningStrikeCount: number;
+  diamondStrikeCount: number;
+  royalStrikeCount: number;
   lastSeenAt: Date | null;
   createdAt: Date;
   profilePhoto: { id: string } | null;

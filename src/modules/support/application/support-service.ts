@@ -7,6 +7,7 @@ import {
 } from "@prisma/client";
 
 import { AppError } from "../../../shared/errors/app-error.js";
+import { ensureDefaultSupportFaq } from "./default-faq.js";
 
 function slugify(input: string): string {
   return input
@@ -42,6 +43,7 @@ function presentTicket(ticket: {
   subject: string;
   status: SupportTicketStatus;
   lastMessageAt: Date;
+  faqAcknowledgedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
   user?: {
@@ -59,6 +61,9 @@ function presentTicket(ticket: {
     subject: ticket.subject,
     status: ticket.status,
     lastMessageAt: ticket.lastMessageAt.toISOString(),
+    faqAcknowledgedAt: ticket.faqAcknowledgedAt
+      ? ticket.faqAcknowledgedAt.toISOString()
+      : null,
     createdAt: ticket.createdAt.toISOString(),
     updatedAt: ticket.updatedAt.toISOString(),
     messageCount: ticket._count?.messages,
@@ -76,7 +81,18 @@ function presentTicket(ticket: {
 export class SupportService {
   constructor(private readonly database: PrismaClient) {}
 
+  async publishedFaqRequired(): Promise<boolean> {
+    const publishedArticles = await this.database.supportFaqArticle.count({
+      where: {
+        isPublished: true,
+        category: { isPublished: true },
+      },
+    });
+    return publishedArticles > 0;
+  }
+
   async getPublishedFaq() {
+    await ensureDefaultSupportFaq(this.database);
     const categories = await this.database.supportFaqCategory.findMany({
       where: { isPublished: true },
       orderBy: [{ sortOrder: "asc" }, { title: "asc" }],
@@ -94,8 +110,10 @@ export class SupportService {
         },
       },
     });
+    const visible = categories.filter((category) => category.articles.length > 0);
     return {
-      categories: categories.map((category) => ({
+      faqRequired: visible.length > 0,
+      categories: visible.map((category) => ({
         id: category.id,
         slug: category.slug,
         title: category.title,
@@ -151,8 +169,19 @@ export class SupportService {
       category: SupportTicketCategory;
       subject: string;
       message: string;
+      faqAcknowledged?: boolean | undefined;
     },
   ) {
+    await ensureDefaultSupportFaq(this.database);
+    const faqRequired = await this.publishedFaqRequired();
+    if (faqRequired && input.faqAcknowledged !== true) {
+      throw new AppError(
+        "FAQ_REQUIRED",
+        "Please read the FAQ before creating a support ticket",
+        400,
+      );
+    }
+
     const now = new Date();
     const ticket = await this.database.$transaction(async (tx) => {
       const created = await tx.supportTicket.create({
@@ -162,6 +191,7 @@ export class SupportService {
           subject: input.subject,
           status: SupportTicketStatus.OPEN,
           lastMessageAt: now,
+          faqAcknowledgedAt: faqRequired ? now : null,
           messages: {
             create: {
               senderType: SupportMessageSenderType.USER,
@@ -245,6 +275,7 @@ export class SupportService {
   // ---- Admin FAQ ----
 
   async adminListFaq() {
+    await ensureDefaultSupportFaq(this.database);
     const categories = await this.database.supportFaqCategory.findMany({
       orderBy: [{ sortOrder: "asc" }, { title: "asc" }],
       include: {

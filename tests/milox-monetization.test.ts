@@ -488,6 +488,7 @@ function createStore() {
         Object.assign(row, data);
         return row;
       }),
+      updateMany: vi.fn(async () => ({ count: 0 })),
     },
   };
 
@@ -833,15 +834,16 @@ describe("Milox monetization, interest rules, recharge packs & lifetime verified
     expect(store.users.get("u-india")?.isVerifiedBadge).toBe(true);
     expect(store.users.get("u-india")?.verifiedBadgeExpiresAt).toBeNull();
 
-    // Another purchase token for the same user must be rejected cleanly
-    await expect(
-      gp.verifyAndFulfill("u-india", {
-        productId: "milox_verified_lifetime",
-        purchaseToken: "tok-badge-lifetime-2",
-        packageName: "com.milox.milox_mobile",
-        kind: "VERIFIED_BADGE",
-      }),
-    ).rejects.toMatchObject({ code: "VERIFIED_BADGE_ALREADY_OWNED", statusCode: 409 });
+    // A second paid Play token must still acknowledge so Google does not refund,
+    // without granting a second lifetime badge.
+    const second = await gp.verifyAndFulfill("u-india", {
+      productId: "milox_verified_lifetime",
+      purchaseToken: "tok-badge-lifetime-2",
+      packageName: "com.milox.milox_mobile",
+      kind: "VERIFIED_BADGE",
+    });
+    expect(second.fulfilled).toBe(true);
+    expect(store.users.get("u-india")?.isVerifiedBadge).toBe(true);
 
     // Website checkout preparation must also reject duplicate purchase
     const paypalSvc = new PaypalService(

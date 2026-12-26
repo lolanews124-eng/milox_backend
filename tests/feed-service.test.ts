@@ -210,6 +210,10 @@ describe("FeedService", () => {
         recentOlderId, // recently online, older lastSeenAt
       ]);
       expect(items[0]?.online).toBe(true);
+      expect(items[0]).toMatchObject({
+        isMatched: false,
+        viewerInterestState: "none",
+      });
       expect(repository.getOnlinePeople).toHaveBeenCalledWith(
         viewerId,
         expect.any(Date),
@@ -477,6 +481,48 @@ describe("FeedService", () => {
     }>;
     expect(repository.getOnlinePeople).toHaveBeenCalledTimes(2);
     expect(items.map((u) => u.id)).toEqual([recentFemaleId]);
+  });
+
+  it("includes viewer match and pending-interest state on online profiles", async () => {
+    const repository = createRepository();
+    const viewerId = "00000000-0000-4000-8000-000000000201";
+    const matchedId = "00000000-0000-4000-8000-000000000202";
+    repository.getViewerGender = vi.fn().mockResolvedValue("MALE");
+    markUserOnline(matchedId);
+    vi.mocked(repository.getOnlinePeople).mockResolvedValue([
+      personFixture(matchedId, {
+        gender: "FEMALE",
+        lastSeenAt: new Date(),
+        followers: [{ status: "ACTIVE" }],
+      }),
+    ]);
+    repository.getViewerDiscoverRelations = vi.fn().mockResolvedValue(
+      new Map([
+        [
+          matchedId,
+          {
+            isMatched: true,
+            viewerInterestState: "matched",
+            conversationId: "00000000-0000-4000-8000-000000000299",
+          },
+        ],
+      ]),
+    );
+
+    const service = new FeedService(
+      repository,
+      new FeedCursorCodec(config.JWT_ACCESS_SECRET),
+      config,
+    );
+    const page = await service.getOnlinePeoplePage({ viewerId, limit: 20 });
+    expect(page.items[0]).toMatchObject({
+      id: matchedId,
+      viewerFollowState: "following",
+      isMatched: true,
+      viewerInterestState: "matched",
+      matchConversationId: "00000000-0000-4000-8000-000000000299",
+    });
+    markUserOffline(matchedId);
   });
 });
 

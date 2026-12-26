@@ -345,6 +345,12 @@ export class GooglePlayService {
             where: { purchaseTokenHash: tokenHash },
             data: { lastRtdnType: eventType, lastRtdnAt: new Date() },
           });
+        } else {
+          await this.fulfillUnknownRtdnPurchase({
+            purchaseToken: token,
+            productId: otp.sku ?? null,
+            subscription: false,
+          });
         }
       }
       await this.recordRtdnEvent({
@@ -387,6 +393,188 @@ export class GooglePlayService {
       if (changed) voidedCount += 1;
     }
     return { voidedCount };
+  }
+
+  async retryUnacknowledgedPurchases(): Promise<{ retried: number }> {
+    if (!this.gateway.isConfigured()) return { retried: 0 };
+    const rows = await this.database.googlePlayPurchase.findMany({
+      where: {
+        fulfilledAt: { not: null },
+        status: GooglePlayPurchaseStatus.PURCHASED,
+        OR: [
+          {
+            productType: GooglePlayProductType.CONSUMABLE,
+            consumedAt: null,
+          },
+          {
+            productType: { not: GooglePlayProductType.CONSUMABLE },
+            acknowledgedAt: null,
+          },
+        ],
+      },
+      take: 40,
+      orderBy: { updatedAt: "asc" },
+    });
+
+    let retried = 0;
+    for (const row of rows) {
+      try {
+        if (row.productType === GooglePlayProductType.CONSUMABLE) {
+          await this.consumeOrConfirm(row.packageName, row.productId, row.purchaseToken);
+          await this.database.googlePlayPurchase.update({
+            where: { id: row.id },
+            data: {
+              consumedAt: row.consumedAt ?? new Date(),
+              acknowledgedAt: row.acknowledgedAt ?? new Date(),
+              consumptionState: "CONSUMED",
+              acknowledgementState: "ACKNOWLEDGED",
+            },
+          });
+        } else if (row.productType === GooglePlayProductType.SUBSCRIPTION_PREPAID) {
+          await this.acknowledgeSubscriptionOrConfirm(
+            row.packageName,
+            row.productId,
+            row.purchaseToken,
+          );
+          await this.database.googlePlayPurchase.update({
+            where: { id: row.id },
+            data: {
+              acknowledgedAt: new Date(),
+              acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+            },
+          });
+        } else {
+          await this.acknowledgeProductOrConfirm(
+            row.packageName,
+            row.productId,
+            row.purchaseToken,
+          );
+          await this.database.googlePlayPurchase.update({
+            where: { id: row.id },
+            data: {
+              acknowledgedAt: new Date(),
+              acknowledgementState: "ACKNOWLEDGED",
+            },
+          });
+        }
+        retried += 1;
+      } catch {
+        // Leave the row for the next worker pass.
+      }
+    }
+    return { retried };
+  }
+
+  private async fulfillUnknownRtdnPurchase(input: {
+    purchaseToken: string;
+    productId: string | null;
+    subscription: boolean;
+  }): Promise<void> {
+    if (!this.gateway.isConfigured()) return;
+    try {
+      let userId = "";
+      let productId = input.productId?.trim() ?? "";
+      let basePlanId: string | undefined;
+      if (input.subscription) {
+        const remote = await this.gateway.getSubscriptionPurchaseV2(
+          this.config.GOOGLE_PLAY_PACKAGE_NAME,
+          input.purchaseToken,
+        );
+        userId =
+          remote.externalAccountIdentifiers?.obfuscatedExternalAccountId?.trim() ??
+          "";
+        const line = remote.lineItems?.find((item) =>
+          productId ? item.productId === productId : true,
+        ) ?? remote.lineItems?.[0];
+        productId = productId || line?.productId?.trim() || "";
+        basePlanId = line?.offerDetails?.basePlanId?.trim() || undefined;
+      } else {
+        if (!productId) return;
+        const remote = await this.gateway.getProductPurchase(
+          this.config.GOOGLE_PLAY_PACKAGE_NAME,
+          productId,
+          input.purchaseToken,
+        );
+        userId = remote.obfuscatedExternalAccountId?.trim() ?? "";
+      }
+      if (!userId || !productId) return;
+      const user = await this.database.user.findUnique({
+        where: { id: userId },
+        select: { id: true },
+      });
+      if (!user) return;
+      await this.verifyAndFulfill(userId, {
+        productId,
+        purchaseToken: input.purchaseToken,
+        packageName: this.config.GOOGLE_PLAY_PACKAGE_NAME,
+        ...(basePlanId ? { basePlanId } : {}),
+      });
+    } catch {
+      // Unknown or unbound tokens stay ungranted until the signed-in app verifies.
+    }
+  }
+
+  private async consumeOrConfirm(
+    packageName: string,
+    productId: string,
+    purchaseToken: string,
+  ): Promise<void> {
+    try {
+      await this.gateway.consumeProductPurchase(packageName, productId, purchaseToken);
+    } catch (error) {
+      const remote = await this.gateway.getProductPurchase(
+        packageName,
+        productId,
+        purchaseToken,
+      );
+      if (remote.consumptionState === 1) return;
+      throw error;
+    }
+  }
+
+  private async acknowledgeProductOrConfirm(
+    packageName: string,
+    productId: string,
+    purchaseToken: string,
+  ): Promise<void> {
+    try {
+      await this.gateway.acknowledgeProductPurchase(
+        packageName,
+        productId,
+        purchaseToken,
+      );
+    } catch (error) {
+      const remote = await this.gateway.getProductPurchase(
+        packageName,
+        productId,
+        purchaseToken,
+      );
+      if (remote.acknowledgementState === 1) return;
+      throw error;
+    }
+  }
+
+  private async acknowledgeSubscriptionOrConfirm(
+    packageName: string,
+    productId: string,
+    purchaseToken: string,
+  ): Promise<void> {
+    try {
+      await this.gateway.acknowledgeSubscriptionPurchase(
+        packageName,
+        productId,
+        purchaseToken,
+      );
+    } catch (error) {
+      const remote = await this.gateway.getSubscriptionPurchaseV2(
+        packageName,
+        purchaseToken,
+      );
+      if (remote.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED") {
+        return;
+      }
+      throw error;
+    }
   }
 
   async revokePurchaseByToken(
@@ -510,7 +698,14 @@ export class GooglePlayService {
     const existing = await this.database.googlePlayPurchase.findUnique({
       where: { purchaseTokenHash: tokenHash },
     });
-    if (!existing) return;
+    if (!existing) {
+      await this.fulfillUnknownRtdnPurchase({
+        purchaseToken,
+        productId: subscriptionId || null,
+        subscription: true,
+      });
+      return;
+    }
 
     const remote = await this.gateway.getSubscriptionPurchaseV2(
       this.config.GOOGLE_PLAY_PACKAGE_NAME,
@@ -718,7 +913,7 @@ export class GooglePlayService {
 
     if (catalog.productType === GooglePlayProductType.CONSUMABLE) {
       if (!record.consumedAt) {
-        await this.gateway.consumeProductPurchase(
+        await this.consumeOrConfirm(
           input.packageName,
           catalog.productId,
           input.purchaseToken,
@@ -734,7 +929,7 @@ export class GooglePlayService {
         });
       }
     } else if (!record.acknowledgedAt && remote.acknowledgementState !== 1) {
-      await this.gateway.acknowledgeProductPurchase(
+      await this.acknowledgeProductOrConfirm(
         input.packageName,
         catalog.productId,
         input.purchaseToken,
@@ -918,7 +1113,7 @@ export class GooglePlayService {
       !record.acknowledgedAt &&
       remote.acknowledgementState !== "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
     ) {
-      await this.gateway.acknowledgeSubscriptionPurchase(
+      await this.acknowledgeSubscriptionOrConfirm(
         input.packageName,
         resolvedCatalog.productId,
         input.purchaseToken,

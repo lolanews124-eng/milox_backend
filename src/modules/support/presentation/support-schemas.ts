@@ -21,6 +21,7 @@ export const createTicketSchema = z
     category: z.nativeEnum(SupportTicketCategory),
     subject: z.string().trim().min(3).max(200),
     message: z.string().trim().min(1).max(5_000),
+    faqAcknowledged: z.boolean().optional(),
   })
   .strict();
 

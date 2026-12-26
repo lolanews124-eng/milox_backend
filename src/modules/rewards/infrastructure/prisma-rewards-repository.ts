@@ -514,22 +514,28 @@ async function debitWallet(
     description?: string;
   },
 ): Promise<void> {
-  const current = await transaction.wallet.findUnique({
-    where: { userId: input.userId },
-    select: { balance: true },
-  });
-  if (!current || current.balance < input.amount) {
-    throw new InsufficientWalletBalanceError();
-  }
-
-  const wallet = await transaction.wallet.update({
-    where: { userId: input.userId },
+  // Conditional update keeps concurrent spends from driving the wallet negative.
+  const updated = await transaction.wallet.updateMany({
+    where: {
+      userId: input.userId,
+      balance: { gte: input.amount },
+    },
     data: {
       balance: { decrement: input.amount },
       lifetimeSpent: { increment: input.amount },
     },
+  });
+  if (updated.count !== 1) {
+    throw new InsufficientWalletBalanceError();
+  }
+
+  const wallet = await transaction.wallet.findUnique({
+    where: { userId: input.userId },
     select: { balance: true },
   });
+  if (!wallet) {
+    throw new InsufficientWalletBalanceError();
+  }
 
   await transaction.walletTransaction.create({
     data: {

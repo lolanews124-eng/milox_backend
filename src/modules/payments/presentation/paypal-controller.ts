@@ -47,14 +47,19 @@ export class PaypalController {
         ? await this.checkout.createCheckout(userId, {
             kind: "POINT_PACK",
             packId: input.packId,
+            ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
           })
         : input.kind === "PREMIUM"
           ? await this.checkout.createCheckout(userId, {
               kind: "PREMIUM",
               planId: input.planId,
               billingCycle: input.billingCycle as PremiumBillingCycle,
+              ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
             })
-          : await this.checkout.createCheckout(userId, { kind: "VERIFIED_BADGE" });
+          : await this.checkout.createCheckout(userId, {
+              kind: "VERIFIED_BADGE",
+              ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
+            });
     response.status(200).json({
       success: true,
       data,

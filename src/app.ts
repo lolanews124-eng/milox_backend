@@ -40,6 +40,7 @@ import { PaypalClient } from "./modules/payments/infrastructure/paypal-client.js
 import { resolveRazorpayCredentials } from "./modules/payments/application/razorpay-settings.js";
 import { resolvePaypalCredentials } from "./modules/payments/application/paypal-settings.js";
 import { createPostModule } from "./modules/posts/index.js";
+import { createStrikeModule } from "./modules/strikes/index.js";
 import { createRewardsModule } from "./modules/rewards/index.js";
 import { PrismaRewardsRepository } from "./modules/rewards/infrastructure/prisma-rewards-repository.js";
 import { createReelModule } from "./modules/reels/index.js";
@@ -160,6 +161,10 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     },
     posts.service,
   );
+  const strikes = createStrikeModule(database, {
+    authenticate: auth.authenticate,
+    requireVerified: auth.requireVerified,
+  });
   const feed = createFeedModule(
     config,
     database,
@@ -370,6 +375,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.use("/api/v1/users", follows.userRouter);
   app.use("/api/v1/users", posts.userPostsRouter);
   app.use("/api/v1/users", reels.userRouter);
+  app.use("/api/v1/users", strikes.userRouter);
   app.use("/api/v1/users", users.router);
   app.use("/api/v1/media", media.router);
   app.use("/api/v1/feed", feed.router);
@@ -377,7 +383,9 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.use("/api/v1/premium", premium.router);
   app.use("/api/v1/payments", payments.router);
   app.use("/api/v1/posts", comments.postCommentsRouter);
+  app.use("/api/v1/posts", strikes.postRouter);
   app.use("/api/v1/posts", posts.router);
+  app.use("/api/v1/strikes", strikes.catalogRouter);
   app.use("/api/v1/hashtags", posts.hashtags);
   app.use("/api/v1/comments", comments.router);
   app.use("/api/v1/stories", stories.router);

@@ -424,7 +424,31 @@ export class VerifiedBadgeService {
     const paymentMethod =
       input.paymentMethod ?? VerifiedBadgePaymentMethod.PAYPAL;
     const run = async (tx: Prisma.TransactionClient) => {
-      await this.assertNotLifetimeVerified(input.userId, tx);
+      try {
+        await this.assertNotLifetimeVerified(input.userId, tx);
+      } catch (error) {
+        if (
+          error instanceof AppError &&
+          error.code === "VERIFIED_BADGE_ALREADY_OWNED"
+        ) {
+          const expiresAt = await this.currentExpiry(tx, input.userId);
+          return tx.verifiedBadgeOrder.create({
+            data: {
+              userId: input.userId,
+              status: VerifiedBadgeOrderStatus.COMPLETED,
+              paymentMethod,
+              amountCents: input.amountCents,
+              pointsSpent: 0,
+              currency: input.currency,
+              durationDays: input.durationDays,
+              badgeExpiresAt: expiresAt,
+              processedAt: new Date(),
+              note,
+            },
+          });
+        }
+        throw error;
+      }
       const expiresAt = this.computeExpiry(
         input.durationDays,
         await this.currentExpiry(tx, input.userId),
@@ -469,7 +493,31 @@ export class VerifiedBadgeService {
     if (existing?.status === VerifiedBadgeOrderStatus.COMPLETED) {
       return existing;
     }
-    await this.assertNotLifetimeVerified(input.userId, tx);
+    try {
+      await this.assertNotLifetimeVerified(input.userId, tx);
+    } catch (error) {
+      if (
+        error instanceof AppError &&
+        error.code === "VERIFIED_BADGE_ALREADY_OWNED"
+      ) {
+        const expiresAt = await this.currentExpiry(tx, input.userId);
+        return tx.verifiedBadgeOrder.create({
+          data: {
+            userId: input.userId,
+            status: VerifiedBadgeOrderStatus.COMPLETED,
+            paymentMethod: VerifiedBadgePaymentMethod.GOOGLE_PLAY,
+            amountCents: input.amountCents,
+            pointsSpent: 0,
+            currency: input.currency,
+            durationDays: input.durationDays,
+            badgeExpiresAt: expiresAt,
+            processedAt: new Date(),
+            note,
+          },
+        });
+      }
+      throw error;
+    }
     const expiresAt = this.computeExpiry(
       input.durationDays,
       await this.currentExpiry(tx, input.userId),

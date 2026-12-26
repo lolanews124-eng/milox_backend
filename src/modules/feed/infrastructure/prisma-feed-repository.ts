@@ -24,6 +24,7 @@ import type {
   OnlinePeopleQueryOptions,
   RankedDiscoverPerson,
   RankedFeedPost,
+  ViewerDiscoverRelation,
   ViewerOnlineContext,
 } from "../application/ports/feed-repository.js";
 import type { FeedCursor } from "../application/services/feed-cursor.js";
@@ -465,6 +466,82 @@ export class PrismaFeedRepository implements FeedRepository {
       select: { gender: true },
     });
     return user?.gender ?? null;
+  }
+
+  async getViewerDiscoverRelations(
+    viewerId: string,
+    userIds: string[],
+  ): Promise<Map<string, ViewerDiscoverRelation>> {
+    const relations = new Map<string, ViewerDiscoverRelation>();
+    if (userIds.length === 0) return relations;
+
+    const [matches, outgoing, incoming] = await Promise.all([
+      this.database.match.findMany({
+        where: {
+          status: MatchStatus.ACTIVE,
+          OR: [
+            { userAId: viewerId, userBId: { in: userIds } },
+            { userBId: viewerId, userAId: { in: userIds } },
+          ],
+        },
+        select: {
+          userAId: true,
+          userBId: true,
+          conversation: { select: { id: true } },
+        },
+      }),
+      this.database.interest.findMany({
+        where: {
+          senderId: viewerId,
+          recipientId: { in: userIds },
+          status: InterestStatus.PENDING,
+        },
+        select: { recipientId: true },
+      }),
+      this.database.interest.findMany({
+        where: {
+          recipientId: viewerId,
+          senderId: { in: userIds },
+          status: InterestStatus.PENDING,
+        },
+        select: { senderId: true },
+      }),
+    ]);
+
+    for (const userId of userIds) {
+      relations.set(userId, {
+        isMatched: false,
+        viewerInterestState: "none",
+        conversationId: null,
+      });
+    }
+
+    for (const row of outgoing) {
+      const current = relations.get(row.recipientId);
+      if (current && !current.isMatched) {
+        current.viewerInterestState = "pending";
+      }
+    }
+    for (const row of incoming) {
+      const current = relations.get(row.senderId);
+      if (
+        current &&
+        !current.isMatched &&
+        current.viewerInterestState === "none"
+      ) {
+        current.viewerInterestState = "incoming";
+      }
+    }
+    for (const match of matches) {
+      const peerId = match.userAId === viewerId ? match.userBId : match.userAId;
+      relations.set(peerId, {
+        isMatched: true,
+        viewerInterestState: "matched",
+        conversationId: match.conversation?.id ?? null,
+      });
+    }
+
+    return relations;
   }
 
   async getViewerOnlineContext(viewerId: string): Promise<ViewerOnlineContext> {

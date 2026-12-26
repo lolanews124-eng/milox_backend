@@ -20,10 +20,17 @@ import type { PaypalService } from "./paypal-service.js";
 import type { RazorpayService } from "./razorpay-service.js";
 import type { GooglePlayService } from "./google-play-service.js";
 
+type PaypalFunding = "PAYPAL" | "CARD";
+
 type CheckoutInput =
-  | { kind: "POINT_PACK"; packId: string }
-  | { kind: "PREMIUM"; planId: string; billingCycle: PremiumBillingCycle }
-  | { kind: "VERIFIED_BADGE" };
+  | { kind: "POINT_PACK"; packId: string; paypalFunding?: PaypalFunding }
+  | {
+      kind: "PREMIUM";
+      planId: string;
+      billingCycle: PremiumBillingCycle;
+      paypalFunding?: PaypalFunding;
+    }
+  | { kind: "VERIFIED_BADGE"; paypalFunding?: PaypalFunding };
 
 /**
  * India → Razorpay (INR). International → PayPal (USD).
@@ -197,6 +204,7 @@ export class CheckoutService {
         country: resolved.country,
         chargeCurrency: resolved.currency,
         usdInrRate,
+        ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
       });
     }
 

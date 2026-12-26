@@ -717,4 +717,35 @@ describe("Google Play Billing verification, policy gating, lifecycle & admin vis
     expect(store.subscriptions[0]?.planPriceId).toBe("price-plus-yearly");
     expect(gateway.acknowledgeSubscriptionPurchase).toHaveBeenCalledTimes(1);
   });
+
+  it("fulfills a first-purchase RTDN when the app has not created a local row yet", async () => {
+    const store = createFakeStore();
+    const gateway = createMockGateway();
+    const gpService = new GooglePlayService(
+      store.db,
+      makeConfig(),
+      gateway,
+      new VerifiedBadgeService(store.db),
+    );
+
+    const payload = JSON.stringify({
+      message: {
+        messageId: "msg-first-otp-1",
+        data: Buffer.from(
+          JSON.stringify({
+            packageName: "com.milox.milox_mobile",
+            oneTimeProductNotification: {
+              notificationType: 1,
+              purchaseToken: "tok-rtdn-first-1",
+              sku: "milox_points_1000_nontransfer",
+            },
+          }),
+        ).toString("base64"),
+      },
+    });
+
+    await gpService.handleRtdn("Bearer valid-oidc", payload);
+    expect(store.wallets.get("user-1")?.balance).toBe(1100);
+    expect(gateway.consumeProductPurchase).toHaveBeenCalledTimes(1);
+  });
 });

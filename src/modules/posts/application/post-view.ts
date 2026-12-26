@@ -4,6 +4,7 @@ import type { AgeRange, Gender, RelationshipGoal } from "@prisma/client";
 import type { AppConfig } from "../../../config/env.js";
 import { isUserOnline } from "../../chat/realtime/presence-registry.js";
 import { isAdsEligibleContent } from "../../moderation/application/ugc-moderation.js";
+import { presentStrikeTotals } from "../../strikes/application/strike-catalog.js";
 
 export interface PostAuthorViewRecord {
   id: string;
@@ -44,6 +45,13 @@ export interface PostViewRecord {
   shareCount: number;
   saveCount: number;
   viewCount: number;
+  strikeCount?: number;
+  strikePeopleCount?: number;
+  fireStrikeCount?: number;
+  loveStrikeCount?: number;
+  lightningStrikeCount?: number;
+  diamondStrikeCount?: number;
+  royalStrikeCount?: number;
   trendingScore: number;
   isHidden?: boolean;
   moderationState?: string;
@@ -88,6 +96,7 @@ export function presentPost(post: PostViewRecord, config: AppConfig): object {
     shareCount: post.shareCount,
     saveCount: post.saveCount,
     viewCount: post.viewCount,
+    ...presentStrikeTotals(post),
     viewerLiked: post.likes.length > 0,
     viewerSaved: post.saves.length > 0,
     /** Server decision: do not render AdSense on ineligible posts. */

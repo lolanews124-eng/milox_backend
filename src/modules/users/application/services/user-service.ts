@@ -26,6 +26,7 @@ import {
   type UserMembershipSummary,
 } from "../../../premium/application/entitlements.js";
 import { MILOX_OFFICIAL_USERNAME } from "../../../official-chat/official-chat-config.js";
+import { presentStrikeTotals } from "../../../strikes/application/strike-catalog.js";
 import {
   isAdsEligibleProfile,
   moderateDisplayName,
@@ -855,6 +856,7 @@ function mapPublicProfile(
     followerCount: user.followerCount,
     followingCount: user.followingCount,
     postCount: user.postCount,
+    ...presentStrikeTotals(user),
     ...(!user.hideLastSeen && user.lastSeenAt
       ? { lastSeenAt: user.lastSeenAt.toISOString() }
       : {}),

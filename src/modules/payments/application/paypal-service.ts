@@ -51,6 +51,7 @@ export class PaypalService {
       country?: string | null;
       chargeCurrency?: "INR" | "USD";
       usdInrRate?: number;
+      paypalFunding?: "PAYPAL" | "CARD";
     },
   ) {
     await this.paypal.requireConfigured();
@@ -67,6 +68,12 @@ export class PaypalService {
       customId: checkoutId,
       returnUrl: `${returnUrl}?kind=${prepared.kind.toLowerCase()}`,
       cancelUrl: `${returnUrl}?cancelled=1&kind=${prepared.kind.toLowerCase()}`,
+      landingPage:
+        options?.paypalFunding === "CARD"
+          ? "BILLING"
+          : options?.paypalFunding === "PAYPAL"
+            ? "LOGIN"
+            : "NO_PREFERENCE",
     });
 
     await this.database.paypalCheckout.create({
@@ -328,6 +335,17 @@ export class PaypalService {
       );
     }
     await this.verifiedBadge.assertNotLifetimeVerified(userId);
+    await this.database.paypalCheckout.updateMany({
+      where: {
+        userId,
+        kind: PaypalCheckoutKind.VERIFIED_BADGE,
+        status: PaypalCheckoutStatus.CREATED,
+      },
+      data: {
+        status: PaypalCheckoutStatus.CANCELLED,
+        failureReason: "Replaced by a new verified badge checkout",
+      },
+    });
     const charged = toCharge(product.priceCents, product.currency);
     return {
       kind: PaypalCheckoutKind.VERIFIED_BADGE,

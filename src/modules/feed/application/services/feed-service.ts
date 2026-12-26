@@ -148,6 +148,7 @@ export class FeedService {
       rows,
       options.limit,
       options.sort ?? "relevant",
+      viewerId,
     );
   }
 
@@ -225,8 +226,9 @@ export class FeedService {
     const last = pageEntries.at(-1);
 
     return {
-      items: pageEntries.map((entry) =>
-        presentPublicAuthor(entry.person, this.config),
+      items: await this.presentViewerPeople(
+        viewerId,
+        pageEntries.map((entry) => entry.person),
       ),
       nextCursor:
         hasMore && last
@@ -245,6 +247,39 @@ export class FeedService {
           : null,
       hasMore,
     };
+  }
+
+  private async presentViewerPeople(
+    viewerId: string,
+    people: PostAuthorViewRecord[],
+  ): Promise<object[]> {
+    const presented = people.map(
+      (person) =>
+        presentPublicAuthor(person, this.config) as Record<string, unknown>,
+    );
+    if (!this.repository.getViewerDiscoverRelations || people.length === 0) {
+      return presented.map((item) => ({
+        ...item,
+        isMatched: false,
+        viewerInterestState: "none",
+      }));
+    }
+
+    const relations = await this.repository.getViewerDiscoverRelations(
+      viewerId,
+      people.map((person) => person.id),
+    );
+    return presented.map((item) => {
+      const relation = relations.get(String(item.id));
+      return {
+        ...item,
+        isMatched: relation?.isMatched ?? false,
+        viewerInterestState: relation?.viewerInterestState ?? "none",
+        ...(relation?.conversationId
+          ? { matchConversationId: relation.conversationId }
+          : {}),
+      };
+    });
   }
 
   private async resolveViewerOnlineContext(viewerId: string): Promise<{
@@ -305,18 +340,22 @@ export class FeedService {
     };
   }
 
-  private pageFromRankedPeople(
+  private async pageFromRankedPeople(
     rows: RankedDiscoverPerson[],
     limit: number,
     sort: import("../ports/feed-repository.js").DiscoverSort = "relevant",
-  ): FeedPage {
+    viewerId?: string,
+  ): Promise<FeedPage> {
     const hasMore = rows.length > limit;
     const pageRows = rows.slice(0, limit);
     const last = pageRows.at(-1);
     return {
-      items: pageRows.map((row) =>
-        presentPublicAuthor(row.person, this.config),
-      ),
+      items: viewerId
+        ? await this.presentViewerPeople(
+            viewerId,
+            pageRows.map((row) => row.person),
+          )
+        : pageRows.map((row) => presentPublicAuthor(row.person, this.config)),
       nextCursor:
         hasMore && last
           ? this.cursors.encode({

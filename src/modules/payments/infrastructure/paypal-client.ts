@@ -65,6 +65,7 @@ export class PaypalClient {
     customId: string;
     returnUrl: string;
     cancelUrl: string;
+    landingPage?: "LOGIN" | "BILLING" | "NO_PREFERENCE";
   }): Promise<{ id: string; approvalUrl: string }> {
     await this.requireConfigured();
     const value = (input.amountMinor / 100).toFixed(2);
@@ -87,7 +88,7 @@ export class PaypalClient {
         ],
         application_context: {
           brand_name: "Milox",
-          landing_page: "NO_PREFERENCE",
+          landing_page: input.landingPage ?? "NO_PREFERENCE",
           user_action: "PAY_NOW",
           shipping_preference: "NO_SHIPPING",
           return_url: input.returnUrl,
