@@ -21,30 +21,14 @@ import {
  * - time decay
  */
 
-const ORGANIC_LIKES = `(
-  SELECT COUNT(*)::float FROM post_likes pl
-  INNER JOIN users bu ON bu.id = pl."userId"
-  WHERE pl."postId" = p.id AND bu."isAutomatedAccount" = false
-)`;
-
-const ORGANIC_COMMENTS = `(
-  SELECT COUNT(*)::float FROM comments c
-  INNER JOIN users cu ON cu.id = c."authorId"
-  WHERE c."postId" = p.id AND c."deletedAt" IS NULL AND cu."isAutomatedAccount" = false
-)`;
-
-/** Denormalized users.followerCount includes bots; trending must not. */
-const ORGANIC_FOLLOWERS = `(
-  SELECT COUNT(*)::float FROM follows f
-  INNER JOIN users fu ON fu.id = f."followerId"
-  WHERE f."followeeId" = u.id
-    AND f.status = 'ACTIVE'
-    AND fu."isAutomatedAccount" = false
-)`;
-
-const SCORE_BATCH_SIZE = 80;
+const SCORE_BATCH_SIZE = 40;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Organic-only signals — bots must not move trendingScore. */
+const ORGANIC_LIKES = `COALESCE(likes.organic_likes, 0)`;
+const ORGANIC_COMMENTS = `COALESCE(comments.organic_comments, 0)`;
+const ORGANIC_FOLLOWERS = `COALESCE(followers.organic_followers, 0)`;
 
 function sqlUuidList(ids: string[]): string {
   for (const id of ids) {
@@ -53,6 +37,23 @@ function sqlUuidList(ids: string[]): string {
     }
   }
   return ids.map((id) => `'${id}'`).join(", ");
+}
+
+function sqlScoreValues(
+  rows: Array<{ id: string; score: number | string }>,
+): string {
+  return rows
+    .map((row) => {
+      if (!UUID_RE.test(row.id)) {
+        throw new Error("Feed score batch contained a non-UUID post id");
+      }
+      const score = Number(row.score);
+      if (!Number.isFinite(score)) {
+        throw new Error("Feed score batch contained a non-finite score");
+      }
+      return `('${row.id}'::uuid, ${score}::double precision)`;
+    })
+    .join(", ");
 }
 
 export class FeedScoreWorker {
@@ -126,10 +127,15 @@ export class FeedScoreWorker {
 
   private async recomputeBatch(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
-    await this.database.$executeRawUnsafe(
+    // Score in a read first so like/save/comment writes are not blocked for
+    // the whole aggregation. The following UPDATE only assigns the numbers.
+    const scored = await this.database.$queryRawUnsafe<
+      Array<{ id: string; score: number | string }>
+    >(
       `
-        UPDATE posts AS p
-        SET "trendingScore" = GREATEST(
+        SELECT
+          p.id,
+          GREATEST(
           (
             (
               ${ORGANIC_LIKES}
@@ -249,12 +255,45 @@ export class FeedScoreWorker {
               )
             ELSE 0
           END
-        )
-        FROM users AS u
-        WHERE p."authorId" = u.id
-          AND p."deletedAt" IS NULL
+        ) AS score
+        FROM posts AS p
+        INNER JOIN users AS u ON u.id = p."authorId"
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::float AS organic_likes
+          FROM post_likes pl
+          INNER JOIN users bu ON bu.id = pl."userId"
+          WHERE pl."postId" = p.id AND bu."isAutomatedAccount" = false
+        ) likes ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::float AS organic_comments
+          FROM comments c
+          INNER JOIN users cu ON cu.id = c."authorId"
+          WHERE c."postId" = p.id
+            AND c."deletedAt" IS NULL
+            AND cu."isAutomatedAccount" = false
+        ) comments ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::float AS organic_followers
+          FROM follows f
+          INNER JOIN users fu ON fu.id = f."followerId"
+          WHERE f."followeeId" = u.id
+            AND f.status = 'ACTIVE'
+            AND fu."isAutomatedAccount" = false
+        ) followers ON TRUE
+        WHERE p."deletedAt" IS NULL
           AND p."isHidden" = FALSE
           AND p.id IN (${sqlUuidList(ids)})
+        `,
+    );
+    if (scored.length === 0) return;
+    await this.database.$executeRawUnsafe(
+      `
+        UPDATE posts AS p
+        SET "trendingScore" = v.score
+        FROM (VALUES ${sqlScoreValues(scored)}) AS v(id, score)
+        WHERE p.id = v.id
+          AND p."deletedAt" IS NULL
+          AND p."isHidden" = FALSE
         `,
     );
   }

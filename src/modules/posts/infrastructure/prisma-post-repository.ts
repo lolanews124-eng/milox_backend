@@ -29,6 +29,7 @@ import {
   PostMediaOwnershipError,
 } from "../application/ports/post-repository.js";
 import type { PostViewRecord } from "../application/post-view.js";
+import { runTransactionWithRetry } from "../../../shared/prisma-serializable-transaction.js";
 import type { RewardsRepository } from "../../rewards/application/ports/rewards-repository.js";
 import { extractHashtags } from "../../../shared/hashtags.js";
 import { extractMentions } from "../../../shared/mentions.js";
@@ -554,10 +555,10 @@ export class PrismaPostRepository implements PostRepository {
     postId: string,
     userId: string,
   ): Promise<PostViewRecord | null> {
-    return this.database.$transaction(async (transaction) => {
-      const post = await findVisibleForAction(transaction, postId, userId);
-      if (!post) return null;
+    const post = await this.findVisiblePostForAction(postId, userId);
+    if (!post) return null;
 
+    await runTransactionWithRetry(this.database, async (transaction) => {
       await transaction.postShare.create({
         data: { postId, userId },
       });
@@ -579,11 +580,8 @@ export class PrismaPostRepository implements PostRepository {
           },
         });
       }
-      return transaction.post.findUnique({
-        where: { id: postId },
-        select: postViewSelect(userId),
-      });
     });
+    return this.loadPostView(postId, userId);
   }
 
   async recordView(
@@ -715,10 +713,13 @@ export class PrismaPostRepository implements PostRepository {
     userId: string,
     relation: "like" | "save",
   ): Promise<PostViewRecord | null> {
+    // Visibility stays outside the write so privacy EXISTS checks cannot hold
+    // a posts row lock while feed-score batches are updating trendingScore.
+    const post = await this.findVisiblePostForAction(postId, userId);
+    if (!post) return null;
+
     try {
-      return await this.database.$transaction(async (transaction) => {
-        const post = await findVisibleForAction(transaction, postId, userId);
-        if (!post) return null;
+      await runTransactionWithRetry(this.database, async (transaction) => {
         if (relation === "like") {
           await transaction.postLike.create({ data: { postId, userId } });
           // likeCount is total engagement (human + automated). Organic-only
@@ -748,10 +749,6 @@ export class PrismaPostRepository implements PostRepository {
             data: { saveCount: { increment: 1 } },
           });
         }
-        return transaction.post.findUnique({
-          where: { id: postId },
-          select: postViewSelect(userId),
-        });
       });
     } catch (error) {
       if (
@@ -762,16 +759,17 @@ export class PrismaPostRepository implements PostRepository {
       }
       throw error;
     }
+    return this.loadPostView(postId, userId);
   }
 
-  private removePostRelation(
+  private async removePostRelation(
     postId: string,
     userId: string,
     relation: "like" | "save",
   ): Promise<PostViewRecord | null> {
-    return this.database.$transaction(async (transaction) => {
-      const post = await findVisibleForAction(transaction, postId, userId);
-      if (!post) return null;
+    const post = await this.findVisiblePostForAction(postId, userId);
+    if (!post) return null;
+    await runTransactionWithRetry(this.database, async (transaction) => {
       const removed =
         relation === "like"
           ? await transaction.postLike.deleteMany({
@@ -794,10 +792,27 @@ export class PrismaPostRepository implements PostRepository {
           data: { saveCount: { decrement: 1 } },
         });
       }
-      return transaction.post.findUnique({
-        where: { id: postId },
-        select: postViewSelect(userId),
-      });
+    });
+    return this.loadPostView(postId, userId);
+  }
+
+  private findVisiblePostForAction(
+    postId: string,
+    userId: string,
+  ): Promise<{ authorId: string } | null> {
+    return this.database.post.findFirst({
+      where: visiblePostWhere(postId, userId),
+      select: { authorId: true },
+    });
+  }
+
+  private loadPostView(
+    postId: string,
+    userId: string,
+  ): Promise<PostViewRecord | null> {
+    return this.database.post.findUnique({
+      where: { id: postId },
+      select: postViewSelect(userId),
     });
   }
 }

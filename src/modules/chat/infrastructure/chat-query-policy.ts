@@ -43,21 +43,11 @@ export function conversationViewSelect(userId: string) {
     recipientUserId: true,
     updatedAt: true,
     members: {
-      // Inbox / thread header only need the viewer, plus the peer on 1:1 chats.
-      // Loading every group member made conversation pages hold pool connections.
-      where: {
-        leftAt: null,
-        OR: [
-          { userId },
-          {
-            conversation: {
-              kind: {
-                in: [ConversationKind.DIRECT, ConversationKind.OFFICIAL],
-              },
-            },
-          },
-        ],
-      },
+      // Inbox / thread header only need the viewer's membership row.
+      // DIRECT / OFFICIAL peers are loaded in a follow-up query — nested
+      // `conversation.kind` filters inside this include dropped the viewer
+      // row and crashed listConversations.
+      where: { userId, leftAt: null },
       select: {
         userId: true,
         role: true,

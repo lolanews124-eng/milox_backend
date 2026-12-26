@@ -70,6 +70,10 @@ describe("bot activity → notification outbox (domain path)", () => {
       outboxEvent: { create: outboxCreate },
     };
     const database = {
+      post: {
+        findFirst: vi.fn().mockResolvedValue({ authorId: recipientId }),
+        findUnique: vi.fn().mockResolvedValue({ id: postId }),
+      },
       $transaction: vi.fn(
         (callback: (client: typeof transaction) => unknown) =>
           callback(transaction),

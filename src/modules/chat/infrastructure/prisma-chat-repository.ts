@@ -104,7 +104,9 @@ export class PrismaChatRepository implements ChatRepository {
       take: query.limit + 1,
       select: conversationViewSelect(query.userId),
     });
-    const mapped = rows.map((row) => mapConversation(row, query.userId));
+    const mapped = (await this.withDirectPeers(rows, query.userId)).map((row) =>
+      mapConversation(row, query.userId),
+    );
 
     // First inbox page: keep Milox Official at the front so pagination /
     // recency sorting never hides it under Groups or older chats.
@@ -129,7 +131,13 @@ export class PrismaChatRepository implements ChatRepository {
           select: conversationViewSelect(query.userId),
         });
         if (official) {
-          mapped.unshift(mapConversation(official, query.userId));
+          const [hydrated] = await this.withDirectPeers(
+            [official],
+            query.userId,
+          );
+          if (hydrated) {
+            mapped.unshift(mapConversation(hydrated, query.userId));
+          }
         }
       }
     }
@@ -145,7 +153,61 @@ export class PrismaChatRepository implements ChatRepository {
       where: activeConversationWhere(userId, conversationId),
       select: conversationViewSelect(userId),
     });
-    return row ? mapConversation(row, userId) : null;
+    if (!row) return null;
+    const [hydrated] = await this.withDirectPeers([row], userId);
+    return hydrated ? mapConversation(hydrated, userId) : null;
+  }
+
+  private async withDirectPeers(
+    rows: ConversationRow[],
+    userId: string,
+  ): Promise<ConversationRow[]> {
+    const conversationIds = rows
+      .filter(
+        (row) =>
+          row.kind === ConversationKind.DIRECT ||
+          row.kind === ConversationKind.OFFICIAL,
+      )
+      .map((row) => row.id);
+    if (conversationIds.length === 0) return rows;
+
+    const peers = await this.database.conversationMember.findMany({
+      where: {
+        conversationId: { in: conversationIds },
+        userId: { not: userId },
+        leftAt: null,
+      },
+      select: {
+        conversationId: true,
+        userId: true,
+        role: true,
+        unreadCount: true,
+        isMuted: true,
+        isPinned: true,
+        isArchived: true,
+        user: { select: publicAuthorSelect() },
+      },
+    });
+    const peersByConversation = new Map<string, ConversationRow["members"]>();
+    for (const peer of peers) {
+      const current = peersByConversation.get(peer.conversationId) ?? [];
+      current.push({
+        userId: peer.userId,
+        role: peer.role,
+        unreadCount: peer.unreadCount,
+        isMuted: peer.isMuted,
+        isPinned: peer.isPinned,
+        isArchived: peer.isArchived,
+        user: peer.user,
+      });
+      peersByConversation.set(peer.conversationId, current);
+    }
+
+    return rows.map((row) => {
+      const extra = peersByConversation.get(row.id);
+      if (!extra?.length) return row;
+      return { ...row, members: [...row.members, ...extra] };
+    });
   }
 
   async updateSettings(
