@@ -42,6 +42,19 @@ const ORGANIC_FOLLOWERS = `(
     AND fu."isAutomatedAccount" = false
 )`;
 
+const SCORE_BATCH_SIZE = 80;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function sqlUuidList(ids: string[]): string {
+  for (const id of ids) {
+    if (!UUID_RE.test(id)) {
+      throw new Error("Feed score batch contained a non-UUID post id");
+    }
+  }
+  return ids.map((id) => `'${id}'`).join(", ");
+}
+
 export class FeedScoreWorker {
   private timer: NodeJS.Timeout | undefined;
   private running = false;
@@ -73,8 +86,48 @@ export class FeedScoreWorker {
     if (this.running) return;
     this.running = true;
     try {
+      const cutoff = new Date(
+        Date.now() - FEED_TRENDING_WINDOW_DAYS * 24 * 60 * 60 * 1000,
+      );
+      let cursor: string | undefined;
+      for (;;) {
+        const batch = await this.database.post.findMany({
+          where: {
+            deletedAt: null,
+            isHidden: false,
+            createdAt: { gte: cutoff },
+          },
+          select: { id: true },
+          orderBy: { id: "asc" },
+          take: SCORE_BATCH_SIZE,
+          ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+        });
+        if (batch.length === 0) break;
+        await this.recomputeBatch(batch.map((row) => row.id));
+        cursor = batch[batch.length - 1]?.id;
+        if (!cursor || batch.length < SCORE_BATCH_SIZE) break;
+      }
       await this.database.$executeRawUnsafe(
         `
+        UPDATE posts
+        SET "trendingScore" = 0
+        WHERE "trendingScore" <> 0
+          AND (
+            "deletedAt" IS NOT NULL
+            OR "isHidden" = TRUE
+            OR "createdAt" < NOW() - INTERVAL '${FEED_TRENDING_WINDOW_DAYS} days'
+          )
+        `,
+      );
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async recomputeBatch(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.database.$executeRawUnsafe(
+      `
         UPDATE posts AS p
         SET "trendingScore" = GREATEST(
           (
@@ -201,23 +254,8 @@ export class FeedScoreWorker {
         WHERE p."authorId" = u.id
           AND p."deletedAt" IS NULL
           AND p."isHidden" = FALSE
-          AND p."createdAt" >= NOW() - INTERVAL '${FEED_TRENDING_WINDOW_DAYS} days'
+          AND p.id IN (${sqlUuidList(ids)})
         `,
-      );
-      await this.database.$executeRawUnsafe(
-        `
-        UPDATE posts
-        SET "trendingScore" = 0
-        WHERE "trendingScore" <> 0
-          AND (
-            "deletedAt" IS NOT NULL
-            OR "isHidden" = TRUE
-            OR "createdAt" < NOW() - INTERVAL '${FEED_TRENDING_WINDOW_DAYS} days'
-          )
-        `,
-      );
-    } finally {
-      this.running = false;
-    }
+    );
   }
 }

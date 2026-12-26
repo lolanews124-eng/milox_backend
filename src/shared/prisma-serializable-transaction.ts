@@ -1,10 +1,11 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 
 function isRetryableSerializationError(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === "P2034"
-  );
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  // P2034: write conflict / deadlock
+  // P2024: timed out fetching a pool connection
+  // P2028: transaction maxWait / timeout
+  return error.code === "P2034" || error.code === "P2024" || error.code === "P2028";
 }
 
 function backoffMs(attempt: number): number {

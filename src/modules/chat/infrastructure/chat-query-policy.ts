@@ -43,7 +43,21 @@ export function conversationViewSelect(userId: string) {
     recipientUserId: true,
     updatedAt: true,
     members: {
-      where: { leftAt: null },
+      // Inbox / thread header only need the viewer, plus the peer on 1:1 chats.
+      // Loading every group member made conversation pages hold pool connections.
+      where: {
+        leftAt: null,
+        OR: [
+          { userId },
+          {
+            conversation: {
+              kind: {
+                in: [ConversationKind.DIRECT, ConversationKind.OFFICIAL],
+              },
+            },
+          },
+        ],
+      },
       select: {
         userId: true,
         role: true,
@@ -67,7 +81,12 @@ export function conversationViewSelect(userId: string) {
       take: 1,
       select: messageViewSelect(),
     },
-    _count: { select: { broadcastRecipients: true } },
+    _count: {
+      select: {
+        broadcastRecipients: true,
+        members: { where: { leftAt: null } },
+      },
+    },
   } satisfies Prisma.ConversationSelect;
 }
 

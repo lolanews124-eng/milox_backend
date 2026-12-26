@@ -58,6 +58,7 @@ import {
   messageViewSelect,
   activeConversationWhere,
 } from "./chat-query-policy.js";
+import { runTransactionWithRetry } from "../../../shared/prisma-serializable-transaction.js";
 
 const CREATE_SCOPE = "messages.create";
 
@@ -208,7 +209,10 @@ export class PrismaChatRepository implements ChatRepository {
 
     try {
       let fanOutBody: string | null = null;
-      const message = await this.database.$transaction(async (transaction) => {
+      const message = await runTransactionWithRetry(
+        this.database,
+        async (transaction) => {
+        fanOutBody = null;
         const conversation = await transaction.conversation.findFirst({
           where: activeConversationWhere(
             data.senderId,
@@ -327,7 +331,8 @@ export class PrismaChatRepository implements ChatRepository {
         }
 
         return created;
-      });
+        },
+      );
 
       if (message && fanOutBody) {
         try {
@@ -1476,9 +1481,7 @@ function mapConversation(
     title: isNamedList ? row.title : null,
     memberCount: isBroadcast
       ? row._count.broadcastRecipients
-      : isGroup
-        ? row.members.length
-        : row.members.length || 2,
+      : row._count.members || 2,
     myRole: isNamedList ? member.role : null,
     isOfficial,
     isReadOnly: isOfficial,

@@ -13,6 +13,11 @@ const globalForPrisma = globalThis as unknown as {
  * Cap the Prisma pool so workers + admin GETs don't exhaust Postgres
  * `max_connections` and stall every request behind pool wait.
  * Override with PRISMA_CONNECTION_LIMIT / PRISMA_POOL_TIMEOUT_SEC.
+ *
+ * 12 was too small for chat inbox + media + outbox workers in one process:
+ * the pool filled, GETs waited `pool_timeout`, and `$transaction` failed in
+ * the default 2s `maxWait`. Keep `instances * connection_limit` below
+ * Postgres `max_connections` (leave ~20 spare).
  */
 function databaseUrlWithPool(): string | undefined {
   const raw = process.env.DATABASE_URL?.trim();
@@ -22,13 +27,13 @@ function databaseUrlWithPool(): string | undefined {
     if (!url.searchParams.has("connection_limit")) {
       url.searchParams.set(
         "connection_limit",
-        process.env.PRISMA_CONNECTION_LIMIT?.trim() || "12",
+        process.env.PRISMA_CONNECTION_LIMIT?.trim() || "20",
       );
     }
     if (!url.searchParams.has("pool_timeout")) {
       url.searchParams.set(
         "pool_timeout",
-        process.env.PRISMA_POOL_TIMEOUT_SEC?.trim() || "10",
+        process.env.PRISMA_POOL_TIMEOUT_SEC?.trim() || "20",
       );
     }
     return url.toString();
@@ -51,6 +56,11 @@ function createPrismaClient(): PrismaClient {
     process.env.PRISMA_LOG_QUERIES === "true" || adminPerfEnabled();
   const client = new PrismaClient({
     ...(url ? { datasources: { db: { url } } } : {}),
+    transactionOptions: {
+      // Default maxWait is 2s — too short when the pool is briefly busy.
+      maxWait: 10_000,
+      timeout: 20_000,
+    },
     log: [
       ...(logQueries
         ? [
