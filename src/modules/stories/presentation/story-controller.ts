@@ -21,7 +21,6 @@ export class StoryController {
     const result = await this.stories.create(
       requireUser(request),
       input,
-      request.requestId,
     );
     response.status(201).json({
       success: true,
@@ -31,22 +30,9 @@ export class StoryController {
         ...(result.moderationStatus
           ? { moderationStatus: result.moderationStatus }
           : {}),
-        ...(result.moderationQueued ? { moderationQueued: true } : {}),
         ...(result.warning ? { warning: result.warning } : {}),
       },
     });
-  };
-
-  moderationStatus = async (
-    request: Request,
-    response: Response,
-  ): Promise<void> => {
-    const { storyId } = storyIdParamSchema.parse(request.params);
-    const status = await this.stories.getModerationStatus(
-      storyId,
-      requireUser(request),
-    );
-    response.status(200).json(success(request, status));
   };
 
   feed = async (request: Request, response: Response): Promise<void> => {

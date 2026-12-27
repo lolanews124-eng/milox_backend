@@ -22,11 +22,6 @@ export function createStoryRouter(
   );
   router.get("/feed", authenticate, asyncHandler(controller.feed));
   router.get(
-    "/:storyId/moderation-status",
-    authenticate,
-    asyncHandler(controller.moderationStatus),
-  );
-  router.get(
     "/:storyId",
     authenticate,
     asyncHandler(controller.getById),

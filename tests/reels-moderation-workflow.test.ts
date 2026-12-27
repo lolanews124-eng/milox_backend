@@ -16,7 +16,6 @@ import type {
   MediaRepository,
 } from "../src/modules/media/application/ports/media-repository.js";
 import { MediaService } from "../src/modules/media/application/services/media-service.js";
-import type { ImageModerationClient } from "../src/modules/moderation/application/image-moderation.js";
 import type {
   ReelAuthorRecord,
   ReelRecord,
@@ -71,19 +70,13 @@ describe("Reels manual review and privacy workflow", () => {
       API_PUBLIC_URL: "https://api.milox.in",
       UPLOAD_ROOT: uploadRoot,
       JWT_ACCESS_SECRET: "reels-test-cursor-secret-0123456789",
-      MILOX_MODERATION_MODE: "async",
-      MILOX_PROFILE_MODERATION_MODE: "sync",
-    } as AppConfig;
+    } as unknown as AppConfig;
 
     const mediaRows = new Map<string, MediaRecord & { attachedToPost?: boolean }>();
-    const outboxEvents: Array<unknown> = [];
     const reels = new Map<string, ReelRecord>();
 
     const mediaRepo: MediaRepository = {
       async create(data: CreateMediaData): Promise<MediaRecord> {
-        if (data.moderationOutbox) {
-          outboxEvents.push(data.moderationOutbox);
-        }
         const record: MediaRecord = {
           ...data,
           moderationState: data.moderationState ?? "APPROVED",
@@ -112,17 +105,7 @@ describe("Reels manual review and privacy workflow", () => {
       },
     };
 
-    const imageModeration: ImageModerationClient = {
-      moderateImage: vi.fn(async () => {
-        throw new Error("NSFW moderation must NOT be called for Reels");
-      }),
-    };
-
-    const mediaService = new MediaService(mediaRepo, config, {
-      imageModeration,
-      moderationMode: "async",
-      profileModerationMode: "async",
-    });
+    const mediaService = new MediaService(mediaRepo, config);
 
     const author: ReelAuthorRecord = {
       id: authorId,
@@ -237,11 +220,8 @@ describe("Reels manual review and privacy workflow", () => {
     expect(posterAsset.url).toBeNull();
     expect(mediaRows.get(posterAsset.id)?.visibility).toBe(MediaVisibility.PRIVATE);
 
-    // 2. Upload Reel using the PRIVATE poster, bypassing User/Prisma assertCanCreateContent by stubbing minimal check.
-    // Wait: ReelService.create calls assertCanCreateContent(prisma, authorId) — mock profile-health or skip?
-    // Let's verify via prisma module mock below!
-    expect(outboxEvents).toHaveLength(0);
-    expect(imageModeration.moderateImage).not.toHaveBeenCalled();
+    // 2. Upload Reel using the PRIVATE poster.
+    // Verify via prisma module mock below!
 
     // Fake PrismaClient subset used by AdminService.syncReelMediaVisibility
     const fakeDb = {
@@ -413,8 +393,6 @@ describe("Reels manual review and privacy workflow", () => {
     await expect(reelService.publicPreview(createdReel.id)).rejects.toBeInstanceOf(AppError);
     await expect(reelService.get(createdReel.id, otherUserId)).rejects.toBeInstanceOf(AppError);
 
-    // NSFW moderation was NEVER called at any point in the Reel workflow.
-    expect(imageModeration.moderateImage).not.toHaveBeenCalled();
-    expect(outboxEvents).toHaveLength(0);
+    // Verify private files stay out of public URLs.
   });
 });

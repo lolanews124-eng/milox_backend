@@ -21,13 +21,7 @@ import {
   postSpamLimitsFromConfig,
 } from "./post-spam-guard.js";
 import { prisma } from "../../../../infrastructure/prisma/client.js";
-import { POST_IMAGE_MODERATION_EVENT } from "../../../../jobs/moderation/image-moderation-worker.js";
 import type { MediaService } from "../../../media/application/services/media-service.js";
-import {
-  FailClosedImageModerationClient,
-  ModerationUnavailableError,
-  type ImageModerationClient,
-} from "../../../moderation/application/image-moderation.js";
 import { assertCanCreateContent } from "../../../moderation/application/profile-health.js";
 import { moderatePostBody } from "../../../moderation/application/ugc-moderation.js";
 import { recordDailyMission } from "../../../rewards/application/daily-engagement.js";
@@ -42,23 +36,15 @@ export interface CreatePostResult {
   item: object;
   replayed: boolean;
   moderationStatus?: "APPROVED" | "PENDING";
-  moderationQueued?: boolean;
   warning?: string;
 }
 
 export interface PostServiceDependencies {
   media?: MediaService;
-  imageModeration?: ImageModerationClient;
-  moderationMode?: "async" | "sync";
-  onModerationQueued?: () => void;
 }
 
 export class PostService implements ProfileUpdatePostWriter {
   private readonly media: MediaService | undefined;
-  private readonly imageModeration: ImageModerationClient | undefined;
-  private readonly moderationMode: "async" | "sync";
-  private readonly onModerationQueued: (() => void) | undefined;
-  private syncModerationChain: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly repository: PostRepository,
@@ -67,19 +53,12 @@ export class PostService implements ProfileUpdatePostWriter {
     dependencies: PostServiceDependencies = {},
   ) {
     this.media = dependencies.media;
-    this.imageModeration = dependencies.imageModeration;
-    this.moderationMode =
-      dependencies.moderationMode ??
-      config.MILOX_MODERATION_MODE ??
-      "async";
-    this.onModerationQueued = dependencies.onModerationQueued;
   }
 
   async create(
     authorId: string,
     input: { body?: string | undefined; mediaIds: string[] },
     idempotencyKey?: string,
-    requestId?: string,
   ): Promise<CreatePostResult> {
     await assertCanCreateContent(prisma, authorId);
     const body = normalizeBody(input.body);
@@ -162,96 +141,13 @@ export class PostService implements ProfileUpdatePostWriter {
       throw error;
     }
 
-    let imagePendingReason: string | null = null;
-    let queueImageModeration = false;
-    if (mediaIds.length > 0 && (this.media || this.imageModeration)) {
-      if (!this.media) {
-        throw new AppError(
-          "MODERATION_UNAVAILABLE",
-          "Moderation is temporarily unavailable. Please retry.",
-          503,
-        );
-      }
-
-      const images = await this.media.readOwnedPostImagesForModeration(
-        mediaIds,
-        authorId,
-      );
-      const moderator =
-        this.imageModeration ?? new FailClosedImageModerationClient();
-
-      if (this.moderationMode === "async") {
-        // Fail fast if moderation credentials are completely unconfigured.
-        if (moderator instanceof FailClosedImageModerationClient) {
-          await this.media.discardPostUploads(mediaIds, authorId);
-          throw new AppError(
-            "MODERATION_UNAVAILABLE",
-            "Moderation is temporarily unavailable. Please retry.",
-            503,
-          );
-        }
-        queueImageModeration = true;
-      } else {
-        const reviewReasons: string[] = [];
-        for (const image of images) {
-          let verdict;
-          try {
-            verdict = await this.runSerializedSync(() =>
-              moderator.moderateImage({
-                bytes: image.bytes,
-                mimeType: image.mimeType,
-                filename: image.filename,
-                requestId,
-              }),
-            );
-          } catch {
-            await this.media.discardPostUploads(mediaIds, authorId);
-            throw new AppError(
-              "MODERATION_UNAVAILABLE",
-              "Moderation is temporarily unavailable. Please retry.",
-              503,
-            );
-          }
-
-          if (verdict.decision === "REJECTED") {
-            await this.media.discardPostUploads(mediaIds, authorId);
-            throw new AppError(
-              "CONTENT_REJECTED",
-              "Image rejected because it violates content guidelines.",
-              422,
-              [
-                {
-                  field: "mediaIds",
-                  issue: `Image violated content guidelines (score=${verdict.nsfwScore.toFixed(2)})`,
-                },
-              ],
-            );
-          }
-
-          if (verdict.decision === "MANUAL_REVIEW") {
-            reviewReasons.push(
-              `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
-            );
-          }
-        }
-
-        if (reviewReasons.length > 0) {
-          imagePendingReason = reviewReasons.join("; ").slice(0, 500);
-        }
-      }
+    if (mediaIds.length > 0 && this.media) {
+      await this.media.assertOwnedUnattachedPostImages(mediaIds, authorId);
     }
 
-    const finalState =
-      queueImageModeration ||
-      textModeration.state === "PENDING" ||
-      imagePendingReason
-        ? "PENDING"
-        : "APPROVED";
+    const finalState = textModeration.state === "PENDING" ? "PENDING" : "APPROVED";
     const finalIsHidden = finalState !== "APPROVED";
-    const combinedReason = queueImageModeration
-      ? "image:moderation_queued"
-      : [textModeration.reason, imagePendingReason].filter(Boolean).join("; ") ||
-        null;
+    const combinedReason = textModeration.reason ?? null;
 
     try {
       const created = await this.repository.create({
@@ -261,20 +157,6 @@ export class PostService implements ProfileUpdatePostWriter {
         isHidden: finalIsHidden,
         moderationState: finalState,
         moderationReason: combinedReason ? combinedReason.slice(0, 500) : null,
-        ...(queueImageModeration
-          ? {
-              moderationOutbox: {
-                eventType: POST_IMAGE_MODERATION_EVENT,
-                payload: {
-                  authorId,
-                  mediaIds,
-                  textPending: textModeration.state === "PENDING",
-                  textReason: textModeration.reason,
-                  ...(requestId ? { requestId } : {}),
-                },
-              },
-            }
-          : {}),
         ...(idempotencyKey && requestHash
           ? {
               idempotencyKey,
@@ -282,9 +164,6 @@ export class PostService implements ProfileUpdatePostWriter {
             }
           : {}),
       });
-      if (queueImageModeration && !created.replayed) {
-        this.onModerationQueued?.();
-      }
       if (finalState === "APPROVED" && mediaIds.length > 0 && this.media) {
         await this.media.promotePostMediaToPublic(mediaIds);
       }
@@ -293,20 +172,16 @@ export class PostService implements ProfileUpdatePostWriter {
           () => undefined,
         );
       }
-      const moderationWarning = queueImageModeration
-        ? "Checking images..."
-        : finalState === "PENDING"
-          ? (imagePendingReason
-              ? "Post submitted for admin review."
-              : (textModeration.evaluation.publicReason ??
-                "Post submitted for admin review."))
+      const moderationWarning =
+        finalState === "PENDING"
+          ? (textModeration.evaluation.publicReason ??
+            "Post submitted for admin review.")
           : null;
       const warning = spamCheck.warning ?? moderationWarning;
       const result: CreatePostResult = {
         item: presentPost(created.post, this.config),
         replayed: created.replayed,
         moderationStatus: finalState,
-        ...(queueImageModeration ? { moderationQueued: true } : {}),
       };
       if (warning) result.warning = warning;
       return result;
@@ -611,59 +486,6 @@ export class PostService implements ProfileUpdatePostWriter {
       }
       throw error;
     }
-  }
-
-  async getModerationStatus(
-    postId: string,
-    authorId: string,
-  ): Promise<{
-    status: "APPROVED" | "QUEUED" | "MANUAL_REVIEW" | "REJECTED" | "UNAVAILABLE";
-    item?: object;
-    reason?: string;
-  }> {
-    if (!this.repository.findModerationStatus) {
-      throw postNotFound();
-    }
-    const row = await this.repository.findModerationStatus(postId, authorId);
-    if (!row) throw postNotFound();
-
-    if (row.moderationState === "APPROVED" && !row.isHidden && !row.deletedAt) {
-      return {
-        status: "APPROVED",
-        ...(row.post ? { item: presentPost(row.post, this.config) } : {}),
-      };
-    }
-    if (row.moderationState === "REJECTED") {
-      return {
-        status: "REJECTED",
-        reason: "Image rejected because it violates content guidelines.",
-      };
-    }
-    if (
-      row.moderationState === "PENDING" &&
-      row.moderationReason === "image:moderation_unavailable"
-    ) {
-      return {
-        status: "UNAVAILABLE",
-        reason: "Moderation temporarily unavailable; please retry.",
-      };
-    }
-    if (
-      row.moderationState === "PENDING" &&
-      row.moderationReason === "image:moderation_queued"
-    ) {
-      return { status: "QUEUED" };
-    }
-    return {
-      status: "MANUAL_REVIEW",
-      reason: "Post submitted for admin review.",
-    };
-  }
-
-  private runSerializedSync<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.syncModerationChain.then(task, task);
-    this.syncModerationChain = next.catch(() => undefined);
-    return next;
   }
 
   private async mutate(

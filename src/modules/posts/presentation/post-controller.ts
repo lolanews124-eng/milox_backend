@@ -27,7 +27,6 @@ export class PostController {
       requireUser(request),
       input,
       idempotencyKey,
-      request.requestId,
     );
     response
       .status(201)
@@ -40,22 +39,9 @@ export class PostController {
           ...(result.moderationStatus
             ? { moderationStatus: result.moderationStatus }
             : {}),
-          ...(result.moderationQueued ? { moderationQueued: true } : {}),
           ...(result.warning ? { warning: result.warning } : {}),
         },
       });
-  };
-
-  moderationStatus = async (
-    request: Request,
-    response: Response,
-  ): Promise<void> => {
-    const { postId } = postIdParamSchema.parse(request.params);
-    const status = await this.posts.getModerationStatus(
-      postId,
-      requireUser(request),
-    );
-    response.status(200).json(success(request, status));
   };
 
   get = async (request: Request, response: Response): Promise<void> => {

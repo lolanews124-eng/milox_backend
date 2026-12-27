@@ -46,11 +46,6 @@ export function createPostRouters(
   );
   // Static route stays above /:postId so "saved" is never read as an id.
   posts.get("/saved", authenticate, asyncHandler(controller.listSaved));
-  posts.get(
-    "/:postId/moderation-status",
-    authenticate,
-    asyncHandler(controller.moderationStatus),
-  );
   posts.get("/:postId", optionalAuthenticate, asyncHandler(controller.get));
   posts.patch(
     "/:postId",

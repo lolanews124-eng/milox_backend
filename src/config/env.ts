@@ -9,38 +9,6 @@ const envSchema = z
   /** Public website URL used in shareable links (referrals, emails). */
   PUBLIC_WEB_ORIGIN: z.string().url().default("https://milox.in"),
   ADMIN_ORIGIN: z.string().url(),
-  /** Milox bots manager UI (local default port 3003). */
-  BOTS_ORIGIN: z.string().url().default("http://localhost:3003"),
-  /**
-   * Deployment identity for bot safeguards.
-   * local/test allow mutations; staging/production require BOTS_ALLOW_MUTATIONS.
-   */
-  MILOX_ENV: z
-    .enum(["local", "test", "staging", "production"])
-    .default("local"),
-  /** When true, bot workers may start. Default false — never auto-enable. */
-  BOTS_WORKER_ENABLED: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((value) => value === "true"),
-  /**
-   * Explicit allow for bot-mutating APIs outside local/test.
-   * Never set on production without operator approval.
-   */
-  BOTS_ALLOW_MUTATIONS: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((value) => value === "true"),
-  /**
-   * Target eligibility for planner/executor.
-   * - disabled (default): no automatic targeting
-   * - test_fixtures_only: local/test E2E — [[MILLOX_BOTS_TEST_FIXTURE]] only
-   * - fresh_public: local/test — recent eligible public posts / active users
-   * Staging/production always resolve to disabled.
-   */
-  BOTS_TARGET_POLICY: z
-    .enum(["disabled", "test_fixtures_only", "fresh_public"])
-    .default("disabled"),
   /** Comma-separated extra browser origins allowed by CORS (e.g. production domains). */
   CORS_ORIGINS: z
     .string()
@@ -175,27 +143,6 @@ const envSchema = z
       .int()
       .positive()
       .default(86_400),
-    /** Standalone milox_moderation service base URL & API key (fail-closed if unset). */
-    MILOX_MODERATION_URL: z.string().url().optional(),
-    MILOX_MODERATION_API_KEY: z.string().min(1).optional(),
-    MILOX_MODERATION_TIMEOUT_MS: z.coerce
-      .number()
-      .int()
-      .positive()
-      .max(300_000)
-      .default(90_000),
-    MILOX_MODERATION_POLICY: z
-      .enum(["strict", "balanced", "lenient"])
-      .default("balanced"),
-    /** async = concurrency-1 PostgreSQL background queue (recommended for VPS); sync = inline check. */
-    MILOX_MODERATION_MODE: z.enum(["async", "sync"]).default("async"),
-    /** Profile/cover photos default to async background moderation so uploads return immediately. */
-    MILOX_PROFILE_MODERATION_MODE: z.enum(["async", "sync"]).default("async"),
-    MILOX_MODERATION_POLL_MS: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(2_000),
     /** Google Play Billing (Android) — Developer API verification & Pub/Sub RTDN. */
     GOOGLE_PLAY_BILLING_ENABLED: z
       .enum(["true", "false"])
@@ -227,19 +174,6 @@ const envSchema = z
         message: "A dedicated cursor signing secret is required in production",
       });
     }
-    if (
-      (environment.BOTS_TARGET_POLICY === "test_fixtures_only" ||
-        environment.BOTS_TARGET_POLICY === "fresh_public") &&
-      (environment.MILOX_ENV === "production" ||
-        environment.MILOX_ENV === "staging")
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["BOTS_TARGET_POLICY"],
-        message:
-          "BOTS_TARGET_POLICY targeting modes are not allowed for staging/production (use disabled)",
-      });
-    }
   });
 
 export type AppConfig = z.infer<typeof envSchema>;
@@ -257,12 +191,11 @@ export function resetConfigForTests(): void {
 
 /**
  * Always allowed in production (custom domain + Vercel staff consoles).
- * Also set ADMIN_ORIGIN / BOTS_ORIGIN on the server when those are the canonical hosts.
+ * Also set ADMIN_ORIGIN on the server when that is the canonical host.
  */
 const DEFAULT_EXTRA_CORS_ORIGINS = [
   "https://admin.milox.in",
   "https://milox-admin.vercel.app",
-  "https://milox-bots-manage.vercel.app",
 ] as const;
 
 function normalizeOrigin(origin: string): string {
@@ -273,7 +206,6 @@ export function getAllowedOrigins(config: AppConfig): string[] {
   const merged = [
     config.WEB_ORIGIN,
     config.ADMIN_ORIGIN,
-    config.BOTS_ORIGIN,
     ...config.CORS_ORIGINS,
     ...DEFAULT_EXTRA_CORS_ORIGINS,
   ];
@@ -282,7 +214,7 @@ export function getAllowedOrigins(config: AppConfig): string[] {
 
 /** Vercel preview deploys use unique subdomains (e.g. milox-admin-git-main.vercel.app). */
 const VERCEL_STAFF_CONSOLE_ORIGIN =
-  /^https:\/\/milox-(?:admin|bots-manage)[a-z0-9-]*\.vercel\.app$/i;
+  /^https:\/\/milox-admin[a-z0-9-]*\.vercel\.app$/i;
 
 export function isAllowedCorsOrigin(
   config: AppConfig,

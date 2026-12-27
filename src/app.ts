@@ -12,7 +12,6 @@ import {
 } from "./config/env.js";
 import { prisma } from "./infrastructure/prisma/client.js";
 import { createAdminModule } from "./modules/admin/index.js";
-import { createBotsModule } from "./modules/bots/index.js";
 import { createEmailMarketingPublicRouter } from "./modules/email-marketing/public-router.js";
 import { createAuthModule } from "./modules/auth/index.js";
 import type { SignupOfficialChatWriter } from "./modules/official-chat/infrastructure/prisma-official-chat-repository.js";
@@ -26,12 +25,6 @@ import { createFollowModule } from "./modules/follows/index.js";
 import { createInterestModule } from "./modules/interests/index.js";
 import { createMediaModule } from "./modules/media/index.js";
 import { createModerationModule } from "./modules/moderation/index.js";
-import {
-  type ModerationGate,
-  createGatedImageModerationClient,
-  createImageModerationClient,
-  type ImageModerationClient,
-} from "./modules/moderation/application/image-moderation.js";
 import { createNotificationModule } from "./modules/notifications/index.js";
 import { createPushModule } from "./modules/push/index.js";
 import { createPaymentsModule } from "./modules/payments/index.js";
@@ -61,9 +54,6 @@ export interface AppDependencies {
   signupOfficialChat?: SignupOfficialChatWriter;
   officialChat?: OfficialChatService;
   calls?: CallService;
-  imageModeration?: ImageModerationClient;
-  moderationGate?: ModerationGate;
-  moderationWorkerWake?: () => void;
   onEmailSettingsUpdated?: () => void;
 }
 
@@ -107,30 +97,12 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     paypalClient,
     payments.googlePlayClient,
   );
-  const bots = createBotsModule(config, database, auth.authenticate);
   const blog = createBlogModule(database);
-  const rawImageModeration =
-    dependencies.imageModeration ?? createImageModerationClient(config);
-  const imageModeration = dependencies.moderationGate
-    ? createGatedImageModerationClient(
-        rawImageModeration,
-        dependencies.moderationGate,
-        "high",
-      )
-    : rawImageModeration;
   const media = createMediaModule(
     config,
     database,
     auth.authenticate,
     auth.requireVerified,
-    {
-      imageModeration,
-      moderationMode: config.MILOX_MODERATION_MODE,
-      profileModerationMode: config.MILOX_PROFILE_MODERATION_MODE,
-      ...(dependencies.moderationWorkerWake
-        ? { onModerationQueued: dependencies.moderationWorkerWake }
-        : {}),
-    },
   );
   const posts = createPostModule(
     config,
@@ -143,11 +115,6 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     rewardsRepository,
     {
       media: media.service,
-      imageModeration,
-      moderationMode: config.MILOX_MODERATION_MODE,
-      ...(dependencies.moderationWorkerWake
-        ? { onModerationQueued: dependencies.moderationWorkerWake }
-        : {}),
     },
   );
   const users = createUserModule(
@@ -186,11 +153,6 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     },
     {
       media: media.service,
-      imageModeration,
-      moderationMode: config.MILOX_MODERATION_MODE,
-      ...(dependencies.moderationWorkerWake
-        ? { onModerationQueued: dependencies.moderationWorkerWake }
-        : {}),
     },
   );
   const reels = createReelModule(
@@ -405,7 +367,6 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.use("/api/v1/app", createAppReleaseRouter(database));
   app.use("/api/v1/admin", admin.router);
   app.use("/api/v1/admin/support", support.adminRouter);
-  app.use("/api/v1/admin/bots", bots.router);
   app.use("/api/v1/blog", blog.router);
   app.use("/api/v1/email", createEmailMarketingPublicRouter(config, database));
   app.use(notFoundHandler);

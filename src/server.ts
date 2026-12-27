@@ -16,33 +16,17 @@ import { CallLifecycleWorker } from "./jobs/calls/call-lifecycle-worker.js";
 import { ChatOutboxWorker } from "./jobs/chat/chat-outbox-worker.js";
 import { EmailWorker } from "./jobs/email/email-worker.js";
 import { FeedScoreWorker } from "./jobs/feed/feed-score-worker.js";
-import { ImageModerationWorker } from "./jobs/moderation/image-moderation-worker.js";
 import { NotificationOutboxWorker } from "./jobs/notifications/notification-outbox-worker.js";
 import { GooglePlayVoidedWorker } from "./jobs/payments/google-play-voided-worker.js";
 import { SubscriptionExpiryWorker } from "./jobs/premium/subscription-expiry-worker.js";
 import { InactiveAccountWorker } from "./jobs/users/inactive-account-worker.js";
-import { BotActivityWorker } from "./jobs/bots/bot-activity-worker.js";
 import { GooglePlayService } from "./modules/payments/application/google-play-service.js";
 import { GooglePlayClient } from "./modules/payments/infrastructure/google-play-client.js";
 import { VerifiedBadgeService } from "./modules/premium/application/verified-badge-service.js";
 import { CryptoService } from "./modules/auth/application/services/crypto-service.js";
 import { createChatService } from "./modules/chat/index.js";
 import { CallService } from "./modules/calls/index.js";
-import { CommentService } from "./modules/comments/application/services/comment-service.js";
-import { PrismaCommentRepository } from "./modules/comments/infrastructure/prisma-comment-repository.js";
-import { FeedCursorCodec } from "./modules/feed/application/services/feed-cursor.js";
-import { FollowService } from "./modules/follows/application/services/follow-service.js";
-import { PrismaFollowRepository } from "./modules/follows/infrastructure/prisma-follow-repository.js";
-import { MediaService } from "./modules/media/application/services/media-service.js";
-import { PrismaMediaRepository } from "./modules/media/infrastructure/prisma-media-repository.js";
-import {
-  ModerationGate,
-  createGatedImageModerationClient,
-  createImageModerationClient,
-} from "./modules/moderation/application/image-moderation.js";
 import { createOfficialChatModule } from "./modules/official-chat/index.js";
-import { PostService } from "./modules/posts/application/services/post-service.js";
-import { PrismaPostRepository } from "./modules/posts/infrastructure/prisma-post-repository.js";
 import {
   registerChatGateway,
   type ChatClientToServerEvents,
@@ -68,22 +52,11 @@ const googlePlayVoidedWorker = new GooglePlayVoidedWorker(
   config.GOOGLE_PLAY_VOIDED_SYNC_MS,
 );
 const inactiveAccountWorker = new InactiveAccountWorker(prisma, config);
-const feedCursors = new FeedCursorCodec(
-  config.CURSOR_SIGNING_SECRET ?? config.JWT_ACCESS_SECRET,
-);
-const botActivityWorker = new BotActivityWorker(
-  prisma,
-  config,
-  new PostService(new PrismaPostRepository(prisma), feedCursors, config),
-  new CommentService(new PrismaCommentRepository(prisma), feedCursors, config),
-  new FollowService(new PrismaFollowRepository(prisma), feedCursors, config),
-);
 let callLifecycleWorker: CallLifecycleWorker;
 const port = config.PORT;
 const chatOutboxHooks = {
   wakeChat: () => {},
   wakeNotification: () => {},
-  wakeModeration: () => {},
   wakeAll: () => {
     chatOutboxHooks.wakeChat();
     chatOutboxHooks.wakeNotification();
@@ -97,7 +70,6 @@ let io: Server<
   ChatSocketData
 >;
 let chatOutboxWorker: ChatOutboxWorker;
-let imageModerationWorker: ImageModerationWorker;
 let notificationOutboxWorker: NotificationOutboxWorker;
 let httpServer: ReturnType<typeof createServer>;
 
@@ -107,28 +79,12 @@ async function bootstrap(): Promise<void> {
   const officialChat = await createOfficialChatModule(prisma, {
     wakeOutbox: () => chatOutboxHooks.wakeAll(),
   });
-  const moderationGate = new ModerationGate();
-  const imageModerationClient = createImageModerationClient(config);
-  imageModerationWorker = new ImageModerationWorker(
-    prisma,
-    new MediaService(new PrismaMediaRepository(prisma), config),
-    createGatedImageModerationClient(
-      imageModerationClient,
-      moderationGate,
-      "background",
-    ),
-    config,
-  );
-  chatOutboxHooks.wakeModeration = () => imageModerationWorker.wake();
 
   const app = createApp({
     chatOutboxWake: () => chatOutboxHooks.wakeAll(),
     signupOfficialChat: officialChat.signupWriter,
     officialChat: officialChat.service,
     calls: callService,
-    imageModeration: imageModerationClient,
-    moderationGate,
-    moderationWorkerWake: () => chatOutboxHooks.wakeModeration(),
     onEmailSettingsUpdated: () => emailWorker.invalidateCache(),
   });
   httpServer = createServer(app);
@@ -238,8 +194,6 @@ async function bootstrap(): Promise<void> {
     callLifecycleWorker.start();
     void chatOutboxWorker.start();
     void notificationOutboxWorker.start();
-    void imageModerationWorker.start();
-    botActivityWorker.start();
   });
 }
 
@@ -258,8 +212,6 @@ async function shutdown(signal: string): Promise<void> {
   callLifecycleWorker.stop();
   chatOutboxWorker.stop();
   notificationOutboxWorker.stop();
-  imageModerationWorker.stop();
-  botActivityWorker.stop();
   await io.close();
   await prisma.$disconnect();
 }
