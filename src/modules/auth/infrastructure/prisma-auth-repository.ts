@@ -157,15 +157,30 @@ export class PrismaAuthRepository implements AuthRepository {
           return { status: "invalid" };
         }
 
+        const now = new Date();
         if (current.revokedAt) {
+          // Concurrent refresh requests from the same client/IP (e.g. multiple
+          // 401 retries before client single-flight coalescing is rolled out)
+          // hit a token rotated moments earlier. Always reject the old token
+          // (401), while sparing the newly minted session family inside a short
+          // same-IP grace window.
+          const withinConcurrentGrace =
+            current.replacedById !== null &&
+            current.reuseDetectedAt === null &&
+            now.getTime() - current.revokedAt.getTime() <= 5_000 &&
+            (!current.ipHash || !data.ipHash || current.ipHash === data.ipHash);
+
+          if (withinConcurrentGrace) {
+            return { status: "invalid" };
+          }
+
           await transaction.refreshSession.updateMany({
             where: { familyId: current.familyId, revokedAt: null },
-            data: { revokedAt: new Date(), reuseDetectedAt: new Date() },
+            data: { revokedAt: now, reuseDetectedAt: now },
           });
           return { status: "reused" };
         }
 
-        const now = new Date();
         const claimed = await transaction.refreshSession.updateMany({
           where: {
             id: current.id,

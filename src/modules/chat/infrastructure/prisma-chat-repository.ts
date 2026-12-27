@@ -104,9 +104,17 @@ export class PrismaChatRepository implements ChatRepository {
       take: query.limit + 1,
       select: conversationViewSelect(query.userId),
     });
-    const mapped = (await this.withDirectPeers(rows, query.userId)).map((row) =>
-      mapConversation(row, query.userId),
-    );
+    const hydratedRows = await this.withDirectPeers(rows, query.userId);
+    const memberCounts = await this.hydrateMemberCounts(hydratedRows);
+    const mapped: ConversationViewRecord[] = [];
+    for (const row of hydratedRows) {
+      const view = tryMapConversation(
+        row,
+        query.userId,
+        memberCounts.get(row.id),
+      );
+      if (view) mapped.push(view);
+    }
 
     // First inbox page: keep Milox Official at the front so pagination /
     // recency sorting never hides it under Groups or older chats.
@@ -136,7 +144,10 @@ export class PrismaChatRepository implements ChatRepository {
             query.userId,
           );
           if (hydrated) {
-            mapped.unshift(mapConversation(hydrated, query.userId));
+            const officialView = tryMapConversation(hydrated, query.userId);
+            if (officialView) {
+              mapped.unshift(officialView);
+            }
           }
         }
       }
@@ -155,7 +166,48 @@ export class PrismaChatRepository implements ChatRepository {
     });
     if (!row) return null;
     const [hydrated] = await this.withDirectPeers([row], userId);
-    return hydrated ? mapConversation(hydrated, userId) : null;
+    if (!hydrated) return null;
+    const memberCounts = await this.hydrateMemberCounts([hydrated]);
+    return tryMapConversation(hydrated, userId, memberCounts.get(hydrated.id));
+  }
+
+  private async hydrateMemberCounts(
+    rows: ConversationRow[],
+  ): Promise<Map<string, number>> {
+    const groupIds = rows
+      .filter((row) => row.kind === ConversationKind.GROUP)
+      .map((row) => row.id);
+    const broadcastIds = rows
+      .filter((row) => row.kind === ConversationKind.BROADCAST)
+      .map((row) => row.id);
+    const counts = new Map<string, number>();
+
+    if (groupIds.length > 0 && typeof this.database.conversationMember.groupBy === "function") {
+      const grouped = await this.database.conversationMember.groupBy({
+        by: ["conversationId"],
+        where: { conversationId: { in: groupIds }, leftAt: null },
+        _count: { _all: true },
+      });
+      for (const entry of grouped) {
+        counts.set(entry.conversationId, entry._count._all);
+      }
+    }
+
+    if (
+      broadcastIds.length > 0 &&
+      typeof this.database.broadcastRecipient?.groupBy === "function"
+    ) {
+      const grouped = await this.database.broadcastRecipient.groupBy({
+        by: ["conversationId"],
+        where: { conversationId: { in: broadcastIds } },
+        _count: { _all: true },
+      });
+      for (const entry of grouped) {
+        counts.set(entry.conversationId, entry._count._all);
+      }
+    }
+
+    return counts;
   }
 
   private async withDirectPeers(
@@ -433,7 +485,7 @@ export class PrismaChatRepository implements ChatRepository {
     userId: string,
     lastReadMessageId: string,
   ): Promise<ReadReceipt | null> {
-    return this.database.$transaction(async (transaction) => {
+    return runTransactionWithRetry(this.database, async (transaction) => {
       const member = await transaction.conversationMember.findFirst({
         where: {
           conversationId,
@@ -507,7 +559,7 @@ export class PrismaChatRepository implements ChatRepository {
     userId: string,
     messageId: string,
   ): Promise<DeliveryReceipt | null> {
-    return this.database.$transaction(async (transaction) => {
+    return runTransactionWithRetry(this.database, async (transaction) => {
       const message = await transaction.message.findFirst({
         where: {
           id: messageId,
@@ -542,7 +594,7 @@ export class PrismaChatRepository implements ChatRepository {
     userId: string,
     scope: "me" | "everyone",
   ): Promise<DeletedMessage | null> {
-    return this.database.$transaction(async (transaction) => {
+    return runTransactionWithRetry(this.database, async (transaction) => {
       const message = await transaction.message.findFirst({
         where: {
           id: messageId,
@@ -613,7 +665,7 @@ export class PrismaChatRepository implements ChatRepository {
     userId: string,
     body: string,
   ): Promise<MessageViewRecord | null> {
-    return this.database.$transaction(async (transaction) => {
+    return runTransactionWithRetry(this.database, async (transaction) => {
       const message = await transaction.message.findFirst({
         where: {
           id: messageId,
@@ -893,7 +945,7 @@ export class PrismaChatRepository implements ChatRepository {
     }
 
     const now = new Date();
-    return this.database.$transaction(async (transaction) => {
+    return runTransactionWithRetry(this.database, async (transaction) => {
       const members = await transaction.conversationMember.findMany({
         where: { conversationId, leftAt: null },
         select: { userId: true, role: true },
@@ -1004,10 +1056,12 @@ export class PrismaChatRepository implements ChatRepository {
       if (!matched) throw new NotMatchedError();
     }
 
-    const created = await this.database.$transaction(async (transaction) => {
-      const conversation = await transaction.conversation.create({
-        data: {
-          kind: ConversationKind.GROUP,
+    const created = await runTransactionWithRetry(
+      this.database,
+      async (transaction) => {
+        const conversation = await transaction.conversation.create({
+          data: {
+            kind: ConversationKind.GROUP,
           title,
           createdByUserId: input.creatorId,
           members: {
@@ -1081,10 +1135,12 @@ export class PrismaChatRepository implements ChatRepository {
       if (!matched) throw new NotMatchedError();
     }
 
-    const created = await this.database.$transaction(async (transaction) => {
-      const conversation = await transaction.conversation.create({
-        data: {
-          kind: ConversationKind.BROADCAST,
+    const created = await runTransactionWithRetry(
+      this.database,
+      async (transaction) => {
+        const conversation = await transaction.conversation.create({
+          data: {
+            kind: ConversationKind.BROADCAST,
           title,
           createdByUserId: input.creatorId,
           members: {
@@ -1185,7 +1241,7 @@ export class PrismaChatRepository implements ChatRepository {
       });
       if (existing.length > 0) throw new AlreadyMemberError();
 
-      await this.database.$transaction(async (transaction) => {
+      await runTransactionWithRetry(this.database, async (transaction) => {
         await transaction.broadcastRecipient.createMany({
           data: uniqueIds.map((userId) => ({
             conversationId: input.conversationId,
@@ -1217,7 +1273,7 @@ export class PrismaChatRepository implements ChatRepository {
       }
     }
 
-    await this.database.$transaction(async (transaction) => {
+    await runTransactionWithRetry(this.database, async (transaction) => {
       for (const userId of uniqueIds) {
         const existing = existingByUser.get(userId);
         if (existing) {
@@ -1341,8 +1397,10 @@ export class PrismaChatRepository implements ChatRepository {
     }
 
     const now = new Date();
-    const removed = await this.database.$transaction(async (transaction) => {
-      const target = await transaction.conversationMember.findFirst({
+    const removed = await runTransactionWithRetry(
+      this.database,
+      async (transaction) => {
+        const target = await transaction.conversationMember.findFirst({
         where: {
           conversationId: input.conversationId,
           userId: input.userId,
@@ -1506,12 +1564,20 @@ type ConversationRow = Prisma.ConversationGetPayload<{
   select: ReturnType<typeof conversationViewSelect>;
 }>;
 
-function mapConversation(
+export function tryMapConversation(
   row: ConversationRow,
   userId: string,
-): ConversationViewRecord {
+  memberCount?: number,
+): ConversationViewRecord | null {
   const member = row.members.find((entry) => entry.userId === userId);
-  if (!member) throw new Error("Conversation member projection is missing");
+  if (!member) {
+    console.warn("Skipping conversation with missing member projection", {
+      conversationId: row.id,
+      userId,
+      kind: row.kind,
+    });
+    return null;
+  }
   const isOfficial = row.kind === ConversationKind.OFFICIAL;
   const isDirect = row.kind === ConversationKind.DIRECT;
   const isGroup = row.kind === ConversationKind.GROUP;
@@ -1535,15 +1601,24 @@ function mapConversation(
             ? row.match.userB
             : row.match.userA
           : null;
-  if (!peer) throw new Error("Conversation peer projection is missing");
+  if (!peer) {
+    console.warn("Skipping conversation with missing peer projection", {
+      conversationId: row.id,
+      userId,
+      kind: row.kind,
+    });
+    return null;
+  }
   return {
     id: row.id,
     kind: row.kind,
     matchId: row.matchId,
     title: isNamedList ? row.title : null,
     memberCount: isBroadcast
-      ? row._count.broadcastRecipients
-      : row._count.members || 2,
+      ? (memberCount ?? 0)
+      : isGroup
+        ? (memberCount ?? row.members.length)
+        : 2,
     myRole: isNamedList ? member.role : null,
     isOfficial,
     isReadOnly: isOfficial,

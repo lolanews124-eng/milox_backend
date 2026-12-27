@@ -31,7 +31,7 @@ import {
   interestViewSelect,
   matchViewSelect,
 } from "./interest-query-policy.js";
-import { runSerializableTransaction } from "../../../shared/prisma-serializable-transaction.js";
+import { runTransactionWithRetry } from "../../../shared/prisma-serializable-transaction.js";
 
 const CREATE_SCOPE = "interests.create";
 
@@ -48,7 +48,14 @@ export class PrismaInterestRepository implements InterestRepository {
     if (replay) return replay;
 
     try {
-      const interest = await this.runSerializable(async (transaction) => {
+      const interest = await this.runRetryable(async (transaction) => {
+        // Lock only the sender row so concurrent sends from the same user serialize
+        // daily-limit/wallet checks without global Serializable predicate locks.
+        if (typeof transaction.$executeRaw === "function") {
+          await transaction.$executeRaw`
+            SELECT 1 FROM "users" WHERE "id" = ${data.senderId}::uuid FOR UPDATE
+          `;
+        }
         const recipient = await transaction.user.findFirst({
           where: {
             id: data.recipientId,
@@ -208,7 +215,7 @@ export class PrismaInterestRepository implements InterestRepository {
     interestId: string,
     recipientId: string,
   ): Promise<MatchViewRecord | null> {
-    return this.runSerializable(async (transaction) => {
+    return this.runRetryable(async (transaction) => {
       const interest = await transaction.interest.findFirst({
         where: {
           id: interestId,
@@ -393,7 +400,7 @@ export class PrismaInterestRepository implements InterestRepository {
   }
 
   unmatch(matchId: string, userId: string): Promise<boolean> {
-    return this.runSerializable(async (transaction) => {
+    return this.runRetryable(async (transaction) => {
       const match = await transaction.match.findFirst({
         where: {
           id: matchId,
@@ -472,7 +479,7 @@ export class PrismaInterestRepository implements InterestRepository {
     actor: "sender" | "recipient",
     status: typeof InterestStatus.REJECTED | typeof InterestStatus.CANCELLED,
   ): Promise<InterestViewRecord | null> {
-    return this.runSerializable(async (transaction) => {
+    return this.runRetryable(async (transaction) => {
       const interest = await transaction.interest.findFirst({
         where: {
           id: interestId,
@@ -547,10 +554,10 @@ export class PrismaInterestRepository implements InterestRepository {
     return { interest, replayed: true };
   }
 
-  private runSerializable<T>(
+  private runRetryable<T>(
     operation: (transaction: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    return runSerializableTransaction(this.database, operation);
+    return runTransactionWithRetry(this.database, operation);
   }
 }
 

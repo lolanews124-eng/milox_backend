@@ -1428,6 +1428,7 @@ model Notification {
   @@unique([sourceEventId, recipientId])
   @@index([recipientId, isRead, createdAt])
   @@index([recipientId, createdAt])
+  @@index([actorId])
   @@map("notifications")
 }
 

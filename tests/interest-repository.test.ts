@@ -13,6 +13,7 @@ const key = "4c960e9a-592a-41e0-9942-2589f5dd0894";
 describe("PrismaInterestRepository", () => {
   it("replays an idempotent send without opening another transaction", async () => {
     const interest = interestFixture();
+    const replayTransaction = vi.fn();
     const database = {
       idempotencyRecord: {
         findUnique: vi.fn().mockResolvedValue({
@@ -21,7 +22,7 @@ describe("PrismaInterestRepository", () => {
         }),
       },
       interest: { findUnique: vi.fn().mockResolvedValue(interest) },
-      $transaction: vi.fn(),
+      $transaction: replayTransaction,
     } as unknown as PrismaClient;
 
     const result = await new PrismaInterestRepository(database).create({
@@ -39,11 +40,12 @@ describe("PrismaInterestRepository", () => {
     });
 
     expect(result).toEqual({ interest, replayed: true });
-    expect(database.$transaction).not.toHaveBeenCalled();
+    expect(replayTransaction).not.toHaveBeenCalled();
   });
 
-  it("enforces the daily limit inside a serializable transaction", async () => {
+  it("enforces the daily limit with a sender row lock inside a retryable transaction", async () => {
     const transaction = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
       user: { findFirst: vi.fn().mockResolvedValue({ id: recipientId }) },
       match: { findUnique: vi.fn().mockResolvedValue(null) },
       interest: {
@@ -53,15 +55,13 @@ describe("PrismaInterestRepository", () => {
       },
       wallet: { findUnique: vi.fn() },
     };
+    const txSpy = vi.fn((callback: (client: typeof transaction) => unknown) =>
+      callback(transaction),
+    );
     const database = {
       idempotencyRecord: { findUnique: vi.fn().mockResolvedValue(null) },
       interest: { findFirst: vi.fn() },
-      $transaction: vi.fn(
-        (
-          callback: (client: typeof transaction) => unknown,
-          _options: unknown,
-        ) => callback(transaction),
-      ),
+      $transaction: txSpy,
     } as unknown as PrismaClient;
 
     await expect(
@@ -79,11 +79,9 @@ describe("PrismaInterestRepository", () => {
       },
       }),
     ).rejects.toBeInstanceOf(InterestDailyLimitError);
+    expect(transaction.$executeRaw).toHaveBeenCalledTimes(1);
     expect(transaction.interest.create).not.toHaveBeenCalled();
-    expect(database.$transaction).toHaveBeenCalledWith(
-      expect.any(Function),
-      expect.objectContaining({ isolationLevel: "Serializable" }),
-    );
+    expect(txSpy).toHaveBeenCalledWith(expect.any(Function), undefined);
   });
 });
 

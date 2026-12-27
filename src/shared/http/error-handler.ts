@@ -20,20 +20,39 @@ export const errorHandler: ErrorRequestHandler = (
   const clientAborted =
     isClientDisconnectError(error) ||
     (isAppError(error) && error.code === "REQUEST_ABORTED");
+  // Do NOT use `request.destroyed` alone: in Node 22, IncomingMessage auto-destroys
+  // once the request body stream finishes reading while the socket is still open.
+  const requestDisconnected =
+    response.destroyed ||
+    Boolean(response.socket?.destroyed) ||
+    Boolean(request.aborted);
 
-  if (
-    clientAborted &&
-    (request.destroyed || response.destroyed || response.writableEnded)
-  ) {
+  if (clientAborted && (requestDisconnected || response.writableEnded)) {
     if (!response.destroyed && !response.writableEnded) {
       response.destroy();
     }
     return;
   }
 
-  if (response.headersSent || response.writableEnded || response.destroyed) {
+  if (response.headersSent || response.writableEnded) {
     if (!clientAborted) {
       console.error("Request error after headers were sent", {
+        requestId: request.requestId,
+        method: request.method,
+        path: request.originalUrl,
+        error: error instanceof Error ? error.stack ?? error.message : error,
+      });
+    }
+    if (!response.destroyed && !response.writableEnded) {
+      response.destroy();
+    }
+    return;
+  }
+
+  // Client closed socket while waiting for response before any headers were sent.
+  if (requestDisconnected) {
+    if (!(error instanceof ZodError) && !isAppError(error) && !clientAborted) {
+      console.error("Unhandled request error after client disconnect", {
         requestId: request.requestId,
         method: request.method,
         path: request.originalUrl,

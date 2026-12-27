@@ -71,12 +71,6 @@ export function conversationViewSelect(userId: string) {
       take: 1,
       select: messageViewSelect(),
     },
-    _count: {
-      select: {
-        broadcastRecipients: true,
-        members: { where: { leftAt: null } },
-      },
-    },
   } satisfies Prisma.ConversationSelect;
 }
 

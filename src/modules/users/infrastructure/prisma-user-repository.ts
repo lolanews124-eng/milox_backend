@@ -1,12 +1,15 @@
 import {
+  ConversationKind,
   ConversationStatus,
   InterestStatus,
   MatchStatus,
   MediaKind,
-  type Prisma,
+  Prisma,
   UserStatus,
   type PrismaClient,
 } from "@prisma/client";
+
+import { runTransactionWithRetry } from "../../../shared/prisma-serializable-transaction.js";
 
 import { uniqueConstraintFields } from "../../../shared/prisma-unique-constraint.js";
 import {
@@ -398,122 +401,198 @@ export class PrismaUserRepository implements UserRepository {
   }
 
   async softDelete(userId: string, now: Date): Promise<void> {
-    await this.database.$transaction(async (transaction) => {
-      const current = await transaction.user.findUnique({
-        where: { id: userId },
-        select: { profilePhotoMediaId: true, coverPhotoMediaId: true },
-      });
-      await transaction.user.update({
-        where: { id: userId },
-        data: {
-          status: UserStatus.PENDING_DELETION,
-          deletedAt: now,
-          displayName: null,
-          bio: null,
-          relationshipGoal: null,
-          websiteUrl: null,
-          instagramHandle: null,
-          ...(current?.profilePhotoMediaId
-            ? { profilePhoto: { disconnect: true } }
-            : {}),
-          ...(current?.coverPhotoMediaId
-            ? { coverPhoto: { disconnect: true } }
-            : {}),
-          interests: { deleteMany: {} },
-        },
-      });
-      await transaction.refreshSession.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: now },
-      });
-      await transaction.post.updateMany({
-        where: { authorId: userId, deletedAt: null },
-        data: { isHidden: true },
-      });
-      await transaction.comment.updateMany({
-        where: { authorId: userId, deletedAt: null },
-        data: { isHidden: true },
-      });
-      const pendingInterests = await transaction.interest.findMany({
-        where: {
-          status: InterestStatus.PENDING,
-          OR: [{ senderId: userId }, { recipientId: userId }],
-        },
-        select: { id: true, senderId: true, recipientId: true },
-      });
-      if (pendingInterests.length > 0) {
-        await transaction.interest.updateMany({
+    await runTransactionWithRetry(
+      this.database,
+      async (transaction) => {
+        // Claim active -> pending deletion once so duplicate delete requests
+        // cannot contend or emit duplicate outbox events.
+        const claimed = await transaction.user.updateMany({
+          where: { id: userId, status: UserStatus.ACTIVE },
+          data: {
+            status: UserStatus.PENDING_DELETION,
+            deletedAt: now,
+            displayName: null,
+            bio: null,
+            relationshipGoal: null,
+            websiteUrl: null,
+            instagramHandle: null,
+            profilePhotoMediaId: null,
+            coverPhotoMediaId: null,
+          },
+        });
+        if (claimed.count === 0) return;
+
+        await transaction.userInterest.deleteMany({ where: { userId } });
+        await transaction.refreshSession.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        await transaction.post.updateMany({
+          where: { authorId: userId, deletedAt: null, isHidden: false },
+          data: { isHidden: true },
+        });
+        await transaction.comment.updateMany({
+          where: { authorId: userId, deletedAt: null, isHidden: false },
+          data: { isHidden: true },
+        });
+        const pendingInterests = await transaction.interest.findMany({
           where: {
-            id: { in: pendingInterests.map(({ id }) => id) },
             status: InterestStatus.PENDING,
+            OR: [{ senderId: userId }, { recipientId: userId }],
           },
-          data: { status: InterestStatus.CANCELLED, respondedAt: now },
+          orderBy: { id: "asc" },
+          select: { id: true, senderId: true, recipientId: true },
         });
-        await transaction.outboxEvent.createMany({
-          data: pendingInterests.map((interest) => ({
-            eventType: "interest.cancelled",
-            aggregateType: "interest",
-            aggregateId: interest.id,
-            payload: {
-              interestId: interest.id,
-              actorId: userId,
-              senderId: interest.senderId,
-              recipientId: interest.recipientId,
-            },
-          })),
+        if (pendingInterests.length > 0) {
+          const cancelledRows =
+            typeof transaction.$queryRaw === "function"
+              ? await transaction.$queryRaw<
+                  Array<{ id: string; senderId: string; recipientId: string }>
+                >`
+                  UPDATE "interests"
+                  SET "status" = ${InterestStatus.CANCELLED}::"InterestStatus",
+                      "respondedAt" = ${now}
+                  WHERE "id" IN (${Prisma.join(
+                    pendingInterests.map(({ id }) => Prisma.sql`${id}::uuid`),
+                  )})
+                    AND "status" = ${InterestStatus.PENDING}::"InterestStatus"
+                  RETURNING "id", "senderId", "recipientId"
+                `
+              : await (async () => {
+                  await transaction.interest.updateMany({
+                    where: {
+                      id: { in: pendingInterests.map(({ id }) => id) },
+                      status: InterestStatus.PENDING,
+                    },
+                    data: {
+                      status: InterestStatus.CANCELLED,
+                      respondedAt: now,
+                    },
+                  });
+                  return pendingInterests;
+                })();
+          if (cancelledRows.length > 0) {
+            await transaction.outboxEvent.createMany({
+              data: cancelledRows.map((interest) => ({
+                eventType: "interest.cancelled",
+                aggregateType: "interest",
+                aggregateId: interest.id,
+                payload: {
+                  interestId: interest.id,
+                  actorId: userId,
+                  senderId: interest.senderId,
+                  recipientId: interest.recipientId,
+                },
+              })),
+            });
+          }
+        }
+        await transaction.notification.deleteMany({
+          where: { actorId: userId },
         });
-      }
-      await transaction.notification.deleteMany({
-        where: { actorId: userId },
-      });
-      const activeMatches = await transaction.match.findMany({
-        where: {
-          status: MatchStatus.ACTIVE,
-          OR: [{ userAId: userId }, { userBId: userId }],
-        },
-        select: {
-          id: true,
-          conversation: { select: { id: true } },
-        },
-      });
-      if (activeMatches.length > 0) {
-        await transaction.match.updateMany({
+        const activeMatches = await transaction.match.findMany({
           where: {
-            id: { in: activeMatches.map(({ id }) => id) },
             status: MatchStatus.ACTIVE,
+            OR: [{ userAId: userId }, { userBId: userId }],
           },
-          data: { status: MatchStatus.UNMATCHED, unmatchedAt: now },
+          orderBy: { id: "asc" },
+          select: {
+            id: true,
+            conversation: { select: { id: true } },
+          },
         });
-        await transaction.outboxEvent.createMany({
-          data: activeMatches.map((match) => ({
-            eventType: "chat.match.unmatched",
-            aggregateType: "match",
-            aggregateId: match.id,
-            payload: {
-              matchId: match.id,
-              conversationId: match.conversation?.id ?? null,
-              actorId: userId,
+        if (activeMatches.length > 0) {
+          const unmatchedRows =
+            typeof transaction.$queryRaw === "function"
+              ? await transaction.$queryRaw<Array<{ id: string }>>`
+                  UPDATE "matches"
+                  SET "status" = ${MatchStatus.UNMATCHED}::"MatchStatus",
+                      "unmatchedAt" = ${now}
+                  WHERE "id" IN (${Prisma.join(
+                    activeMatches.map(({ id }) => Prisma.sql`${id}::uuid`),
+                  )})
+                    AND "status" = ${MatchStatus.ACTIVE}::"MatchStatus"
+                  RETURNING "id"
+                `
+              : await (async () => {
+                  await transaction.match.updateMany({
+                    where: {
+                      id: { in: activeMatches.map(({ id }) => id) },
+                      status: MatchStatus.ACTIVE,
+                    },
+                    data: { status: MatchStatus.UNMATCHED, unmatchedAt: now },
+                  });
+                  return activeMatches.map(({ id }) => ({ id }));
+                })();
+          const convByMatchId = new Map(
+            activeMatches.map((m) => [m.id, m.conversation?.id ?? null]),
+          );
+          if (unmatchedRows.length > 0) {
+            await transaction.outboxEvent.createMany({
+              data: unmatchedRows.map((match) => ({
+                eventType: "chat.match.unmatched",
+                aggregateType: "match",
+                aggregateId: match.id,
+                payload: {
+                  matchId: match.id,
+                  conversationId: convByMatchId.get(match.id) ?? null,
+                  actorId: userId,
+                },
+              })),
+            });
+          }
+        }
+        await transaction.conversation.updateMany({
+          where: {
+            status: { not: ConversationStatus.CLOSED },
+            OR: [
+              {
+                kind: {
+                  in: [
+                    ConversationKind.MATCH,
+                    ConversationKind.DIRECT,
+                    ConversationKind.OFFICIAL,
+                  ],
+                },
+                members: { some: { userId } },
+              },
+              {
+                kind: ConversationKind.BROADCAST,
+                createdByUserId: userId,
+              },
+            ],
+          },
+          data: { status: ConversationStatus.CLOSED },
+        });
+        await transaction.conversationMember.updateMany({
+          where: { userId, leftAt: null },
+          data: { leftAt: now, clearedAt: now },
+        });
+        await transaction.mediaAsset.updateMany({
+          where: { ownerUserId: userId, deletedAt: null },
+          data: { deletedAt: now },
+        });
+        const existingDeletionEvent = await transaction.outboxEvent.findFirst({
+          where: {
+            eventType: "UserDeletionRequested",
+            aggregateType: "User",
+            aggregateId: userId,
+          },
+          select: { id: true },
+        });
+        if (!existingDeletionEvent) {
+          await transaction.outboxEvent.create({
+            data: {
+              eventType: "UserDeletionRequested",
+              aggregateType: "User",
+              aggregateId: userId,
+              payload: { userId },
             },
-          })),
-        });
-      }
-      await transaction.conversation.updateMany({
-        where: { members: { some: { userId } } },
-        data: { status: ConversationStatus.CLOSED },
-      });
-      await transaction.mediaAsset.updateMany({
-        where: { ownerUserId: userId, deletedAt: null },
-        data: { deletedAt: now },
-      });
-      await transaction.outboxEvent.create({
-        data: {
-          eventType: "UserDeletionRequested",
-          aggregateType: "User",
-          aggregateId: userId,
-          payload: { userId },
-        },
-      });
-    }, { timeout: 20_000 });
+          });
+        }
+      },
+      { attempts: 5, timeout: 30_000 },
+    );
   }
 }
 
