@@ -16,6 +16,7 @@ const mediaUploadSchema = z.object({
   ]),
 });
 const mediaParamsSchema = z.object({ mediaId: z.string().uuid() });
+const idempotencyKeySchema = z.string().uuid();
 
 export class MediaController {
   constructor(private readonly media: MediaService) {}
@@ -54,6 +55,26 @@ export class MediaController {
     });
   };
 
+  retryModeration = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    if (!request.auth) {
+      throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
+    }
+    const { mediaId } = mediaParamsSchema.parse(request.params);
+    const status = await this.media.retryProfileModeration(
+      mediaId,
+      request.auth.userId,
+      request.requestId,
+    );
+    response.status(200).json({
+      success: true,
+      data: status,
+      meta: { requestId: request.requestId },
+    });
+  };
+
   upload = async (request: Request, response: Response): Promise<void> => {
     if (!request.auth) {
       throw new AppError("UNAUTHENTICATED", "Authentication required", 401);
@@ -64,6 +85,10 @@ export class MediaController {
       ]);
     }
     const { kind } = mediaUploadSchema.parse(request.body as unknown);
+    const rawIdempotencyKey = request.header("idempotency-key")?.trim();
+    const idempotencyKey = rawIdempotencyKey
+      ? idempotencyKeySchema.parse(rawIdempotencyKey)
+      : undefined;
 
     if (kind === MediaKind.PROFILE_PHOTO || kind === MediaKind.COVER_PHOTO) {
       const abortController = new AbortController();
@@ -80,9 +105,16 @@ export class MediaController {
           request.file.buffer,
           request.requestId,
           abortController.signal,
+          idempotencyKey,
         );
         if (response.destroyed || response.writableEnded) {
           return;
+        }
+        if (idempotencyKey) {
+          response.setHeader(
+            "Idempotency-Replayed",
+            String(Boolean(result.replayed)),
+          );
         }
         response.status(201).json({
           success: true,
@@ -92,6 +124,9 @@ export class MediaController {
             moderationStatus: result.moderationStatus,
             ...(result.moderationQueued ? { moderationQueued: true } : {}),
             ...(result.warning ? { warning: result.warning } : {}),
+            ...(idempotencyKey
+              ? { idempotencyReplayed: Boolean(result.replayed) }
+              : {}),
           },
         });
         return;
@@ -104,14 +139,28 @@ export class MediaController {
       request.auth.userId,
       kind,
       request.file.buffer,
-      kind === "POST_IMAGE" || kind === "STORY_IMAGE"
-        ? { visibility: MediaVisibility.PRIVATE }
-        : undefined,
+      {
+        ...(kind === "POST_IMAGE" || kind === "STORY_IMAGE"
+          ? { visibility: MediaVisibility.PRIVATE }
+          : {}),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
     );
+    if (idempotencyKey) {
+      response.setHeader(
+        "Idempotency-Replayed",
+        String(Boolean(asset.replayed)),
+      );
+    }
     response.status(201).json({
       success: true,
       data: asset,
-      meta: { requestId: request.requestId },
+      meta: {
+        requestId: request.requestId,
+        ...(idempotencyKey
+          ? { idempotencyReplayed: Boolean(asset.replayed) }
+          : {}),
+      },
     });
   };
 }

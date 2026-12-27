@@ -22,6 +22,17 @@ export interface CreateMediaData {
     eventType: string;
     payload: Record<string, unknown>;
   };
+  idempotency?: {
+    scope: string;
+    key: string;
+    requestHash: string;
+    expiresAt: Date;
+  };
+}
+
+export interface MediaIdempotencyRecord {
+  requestHash: string;
+  resourceId: string | null;
 }
 
 export interface MediaRecord {
@@ -48,6 +59,23 @@ export interface MediaRepository {
   findModerationStatus?(
     mediaId: string,
     ownerUserId: string,
+  ): Promise<MediaRecord | null>;
+  findIdempotencyRecord?(
+    userId: string,
+    scope: string,
+    key: string,
+  ): Promise<MediaIdempotencyRecord | null>;
+  findActivePendingProfileMediaByChecksum?(
+    ownerUserId: string,
+    kind: MediaKind,
+    checksumSha256: string,
+    since: Date,
+  ): Promise<MediaRecord | null>;
+  resetPendingModeration?(
+    mediaId: string,
+    ownerUserId: string,
+    eventType: string,
+    payload: Record<string, unknown>,
   ): Promise<MediaRecord | null>;
   findOwnedUnattachedPostImages?(
     mediaIds: string[],

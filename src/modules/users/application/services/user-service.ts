@@ -104,17 +104,85 @@ export class UserService {
 
   async getMe(userId: string): Promise<object> {
     const user = await this.requireActiveUser(userId);
-    const entitlements = await resolveUserEntitlements(
-      this.database,
-      userId,
-      this.config.INTEREST_DAILY_LIMIT,
-    );
+    const [entitlements, pendingProfilePhoto] = await Promise.all([
+      resolveUserEntitlements(
+        this.database,
+        userId,
+        this.config.INTEREST_DAILY_LIMIT,
+      ),
+      this.findPendingProfilePhoto(userId),
+    ]);
     const membership = await resolveUserMembershipSummary(
       this.database,
       userId,
       entitlements,
     );
-    return mapPrivateProfile(user, this.config, entitlements, membership);
+    return mapPrivateProfile(
+      user,
+      this.config,
+      entitlements,
+      membership,
+      pendingProfilePhoto,
+    );
+  }
+
+  private async findPendingProfilePhoto(userId: string): Promise<{
+    id: string;
+    status: "QUEUED" | "MANUAL_REVIEW" | "UNAVAILABLE";
+    reason: string | null;
+    createdAt: string;
+  } | null> {
+    const delegate = (
+      this.database as unknown as {
+        mediaAsset?: { findFirst?: (...args: unknown[]) => Promise<unknown> };
+      }
+    ).mediaAsset;
+    if (!delegate || typeof delegate.findFirst !== "function") {
+      return null;
+    }
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const pending = await this.database.mediaAsset.findFirst({
+      where: {
+        ownerUserId: userId,
+        kind: "PROFILE_PHOTO",
+        moderationState: "PENDING",
+        deletedAt: null,
+        createdAt: { gte: since },
+      },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        moderationReason: true,
+        createdAt: true,
+      },
+    });
+    if (!pending) return null;
+    if (pending.moderationReason === "image:moderation_unavailable") {
+      return {
+        id: pending.id,
+        status: "UNAVAILABLE",
+        reason: "Moderation temporarily unavailable; please retry.",
+        createdAt: pending.createdAt.toISOString(),
+      };
+    }
+    if (
+      pending.moderationReason === null ||
+      pending.moderationReason === "image:moderation_queued" ||
+      pending.moderationReason === "image:moderation_retrying"
+    ) {
+      return {
+        id: pending.id,
+        status: "QUEUED",
+        reason: null,
+        createdAt: pending.createdAt.toISOString(),
+      };
+    }
+    return {
+      id: pending.id,
+      status: "MANUAL_REVIEW",
+      reason: "Photo submitted for admin review.",
+      createdAt: pending.createdAt.toISOString(),
+    };
   }
 
   async getProfileHealth(userId: string): Promise<object> {
@@ -877,6 +945,12 @@ function mapPrivateProfile(
   config: AppConfig,
   entitlements: UserEntitlements,
   membership?: UserMembershipSummary,
+  pendingProfilePhoto: {
+    id: string;
+    status: "QUEUED" | "MANUAL_REVIEW" | "UNAVAILABLE";
+    reason: string | null;
+    createdAt: string;
+  } | null = null,
 ): object {
   const relation: ViewerRelation = {
     isSelf: true,
@@ -949,6 +1023,7 @@ function mapPrivateProfile(
     lastExpiredPlanName: membership?.lastExpiredPlanName ?? null,
     lastExpiredPlanCode: membership?.lastExpiredPlanCode ?? null,
     lastExpiredAt: membership?.lastExpiredAt ?? null,
+    pendingProfilePhoto,
     entitlements: entitlements.features,
   };
 }

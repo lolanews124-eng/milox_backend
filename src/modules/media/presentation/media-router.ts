@@ -53,6 +53,12 @@ export function createMediaRouter(
     authenticate,
     asyncHandler(controller.moderationStatus),
   );
+  router.post(
+    "/:mediaId/moderation-retry",
+    authenticate,
+    requireVerified,
+    asyncHandler(controller.retryModeration),
+  );
   router.get("/:mediaId", asyncHandler(controller.getPublic));
   router.post(
     "/",

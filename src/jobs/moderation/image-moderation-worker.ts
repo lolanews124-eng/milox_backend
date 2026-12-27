@@ -145,12 +145,15 @@ export class ImageModerationWorker {
         for (let index = 0; index < 50; index += 1) {
           let event: OutboxEvent | null;
           try {
-            // Prioritize posts and stories over older media-only backfill events.
+            // Prioritize posts and stories, then fresh live media uploads
+            // (attempts = 0) before older backlog/retries so interactive
+            // signup photos are never starved behind hours-old backlogs.
             event =
               (await claimNextOutboxEvent(
                 this.database,
                 INTERACTIVE_UGC_MODERATION_EVENTS,
               )) ??
+              (await claimNextFreshMediaModerationEvent(this.database)) ??
               (await claimNextOutboxEvent(
                 this.database,
                 BACKGROUND_MEDIA_MODERATION_EVENTS,
@@ -565,6 +568,7 @@ export class ImageModerationWorker {
         id: true,
         ownerUserId: true,
         kind: true,
+        checksumSha256: true,
         createdAt: true,
         moderationState: true,
         moderationReason: true,
@@ -617,6 +621,7 @@ export class ImageModerationWorker {
             ? MediaKind.COVER_PHOTO
             : MediaKind.PROFILE_PHOTO,
         assetCreatedAt: currentAsset.createdAt ?? new Date(0),
+        checksumSha256: currentAsset.checksumSha256 ?? null,
       });
       await this.recordModerationNotification({
         sourceEventId: event.id,
@@ -661,6 +666,7 @@ export class ImageModerationWorker {
     ownerUserId: string;
     kind: typeof MediaKind.PROFILE_PHOTO | typeof MediaKind.COVER_PHOTO;
     assetCreatedAt: Date;
+    checksumSha256: string | null;
   }): Promise<void> {
     const userDelegate = (this.database as unknown as { user?: PrismaClient["user"] }).user;
     if (!userDelegate || typeof userDelegate.findFirst !== "function") {
@@ -675,8 +681,12 @@ export class ImageModerationWorker {
       },
       select: {
         id: true,
-        profilePhoto: { select: { id: true, createdAt: true } },
-        coverPhoto: { select: { id: true, createdAt: true } },
+        profilePhoto: {
+          select: { id: true, createdAt: true, checksumSha256: true },
+        },
+        coverPhoto: {
+          select: { id: true, createdAt: true, checksumSha256: true },
+        },
       },
     });
     if (!owner) return;
@@ -691,6 +701,14 @@ export class ImageModerationWorker {
       return;
     }
 
+    const sameChecksumAsCurrent =
+      Boolean(currentPhoto?.checksumSha256) &&
+      Boolean(input.checksumSha256) &&
+      currentPhoto?.checksumSha256 === input.checksumSha256;
+    const postKind = isProfilePhoto
+      ? PostKind.PROFILE_PHOTO_UPDATE
+      : PostKind.COVER_PHOTO_UPDATE;
+
     if (typeof this.database.$transaction === "function") {
       await this.database.$transaction(async (tx) => {
         await tx.user.update({
@@ -699,31 +717,45 @@ export class ImageModerationWorker {
             ? { profilePhotoMediaId: input.mediaId }
             : { coverPhotoMediaId: input.mediaId },
         });
-        if (currentPhoto?.id !== input.mediaId) {
-          const created = await tx.post.create({
-            data: {
-              authorId: owner.id,
-              kind: isProfilePhoto
-                ? PostKind.PROFILE_PHOTO_UPDATE
-                : PostKind.COVER_PHOTO_UPDATE,
-              body: null,
-              media: { create: [{ mediaAssetId: input.mediaId, sortOrder: 0 }] },
-            },
-            select: { id: true },
-          });
-          await tx.user.update({
-            where: { id: owner.id },
-            data: { postCount: { increment: 1 } },
-          });
-          await tx.outboxEvent.create({
-            data: {
-              eventType: "post.created",
-              aggregateType: "post",
-              aggregateId: created.id,
-              payload: { postId: created.id, authorId: owner.id },
-              status: OutboxStatus.PENDING,
-            },
-          });
+        if (currentPhoto?.id !== input.mediaId && !sameChecksumAsCurrent) {
+          const existingPost =
+            typeof tx.post?.findFirst === "function"
+              ? await tx.post.findFirst({
+                  where: {
+                    authorId: owner.id,
+                    kind: postKind,
+                    deletedAt: null,
+                    media: { some: { mediaAssetId: input.mediaId } },
+                  },
+                  select: { id: true },
+                })
+              : null;
+          if (!existingPost) {
+            const created = await tx.post.create({
+              data: {
+                authorId: owner.id,
+                kind: postKind,
+                body: null,
+                media: {
+                  create: [{ mediaAssetId: input.mediaId, sortOrder: 0 }],
+                },
+              },
+              select: { id: true },
+            });
+            await tx.user.update({
+              where: { id: owner.id },
+              data: { postCount: { increment: 1 } },
+            });
+            await tx.outboxEvent.create({
+              data: {
+                eventType: "post.created",
+                aggregateType: "post",
+                aggregateId: created.id,
+                payload: { postId: created.id, authorId: owner.id },
+                status: OutboxStatus.PENDING,
+              },
+            });
+          }
         }
       });
       return;
@@ -777,6 +809,11 @@ export class ImageModerationWorker {
   }
 
   private async failOrRetry(event: OutboxEvent, error: unknown): Promise<void> {
+    const exhaust = event.attempts >= MAX_ATTEMPTS;
+    const pendingReason = exhaust
+      ? "image:moderation_unavailable"
+      : "image:moderation_retrying";
+
     if (event.eventType === STORY_IMAGE_MODERATION_EVENT) {
       const storyPayload = storyPayloadSchema.safeParse(event.payload);
       if (storyPayload.success) {
@@ -788,7 +825,7 @@ export class ImageModerationWorker {
           },
           data: {
             isHidden: true,
-            moderationReason: "image:moderation_unavailable",
+            moderationReason: pendingReason,
             moderatedAt: new Date(),
           },
         });
@@ -804,7 +841,7 @@ export class ImageModerationWorker {
           },
           data: {
             visibility: MediaVisibility.PRIVATE,
-            moderationReason: "image:moderation_unavailable",
+            moderationReason: pendingReason,
             moderatedAt: new Date(),
           },
         });
@@ -820,7 +857,7 @@ export class ImageModerationWorker {
           },
           data: {
             isHidden: true,
-            moderationReason: "image:moderation_unavailable",
+            moderationReason: pendingReason,
             moderatedAt: new Date(),
           },
         });
@@ -831,7 +868,6 @@ export class ImageModerationWorker {
       error instanceof ModerationUnavailableError || error instanceof Error
         ? error.message.slice(0, 900)
         : "Unknown moderation error";
-    const exhaust = event.attempts >= MAX_ATTEMPTS;
     const delayMs = Math.min(10_000 * 2 ** Math.max(event.attempts - 1, 0), 120_000);
     await this.database.outboxEvent.update({
       where: { id: event.id },
@@ -887,6 +923,45 @@ function isQueuedOrUnavailablePending(
     (moderationReason === null ||
       moderationReason === undefined ||
       moderationReason === "image:moderation_queued" ||
+      moderationReason === "image:moderation_retrying" ||
       moderationReason === "image:moderation_unavailable")
   );
+}
+
+async function claimNextFreshMediaModerationEvent(
+  database: PrismaClient,
+): Promise<OutboxEvent | null> {
+  if (typeof database.$queryRaw !== "function") return null;
+  const rows = await database.$queryRaw<OutboxEvent[]>`
+    UPDATE "outbox_events" AS o
+    SET
+      status = 'PROCESSING'::"OutboxStatus",
+      attempts = o.attempts + 1,
+      "updatedAt" = NOW()
+    WHERE o.id = (
+      SELECT e.id
+      FROM "outbox_events" AS e
+      WHERE e.status = 'PENDING'::"OutboxStatus"
+        AND e."availableAt" <= NOW()
+        AND e."eventType" = ${MEDIA_IMAGE_MODERATION_EVENT}
+        AND e.attempts = 0
+      ORDER BY e."createdAt" DESC
+      FOR UPDATE SKIP LOCKED
+      LIMIT 1
+    )
+    RETURNING
+      o.id,
+      o."eventType",
+      o."aggregateType",
+      o."aggregateId",
+      o.payload,
+      o.status,
+      o.attempts,
+      o."availableAt",
+      o."processedAt",
+      o."lastError",
+      o."createdAt",
+      o."updatedAt"
+  `;
+  return rows[0] ?? null;
 }

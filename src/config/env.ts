@@ -182,8 +182,8 @@ const envSchema = z
       .number()
       .int()
       .positive()
-      .max(120_000)
-      .default(30_000),
+      .max(300_000)
+      .default(90_000),
     MILOX_MODERATION_POLICY: z
       .enum(["strict", "balanced", "lenient"])
       .default("balanced"),

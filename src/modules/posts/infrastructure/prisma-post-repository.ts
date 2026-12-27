@@ -126,7 +126,7 @@ export class PrismaPostRepository implements PostRepository {
               payload: {
                 ...data.moderationOutbox.payload,
                 postId: created.id,
-              } as Prisma.InputJsonValue,
+              },
               status: OutboxStatus.PENDING,
             },
           });
@@ -241,9 +241,20 @@ export class PrismaPostRepository implements PostRepository {
           moderationState: "APPROVED",
           deletedAt: null,
         },
-        select: { id: true },
+        select: { id: true, checksumSha256: true },
       });
       if (!media) return;
+
+      const existingPostForMedia = await transaction.post.findFirst({
+        where: {
+          authorId: data.authorId,
+          kind: data.kind,
+          deletedAt: null,
+          media: { some: { mediaAssetId: data.mediaAssetId } },
+        },
+        select: { id: true },
+      });
+      if (existingPostForMedia) return;
 
       const created = await transaction.post.create({
         data: {

@@ -14,7 +14,12 @@ import {
   MEDIA_IMAGE_MODERATION_EVENT,
   type ImageModerationClient,
 } from "../../../moderation/application/image-moderation.js";
+import { MediaIdempotencyRaceError } from "../../infrastructure/prisma-media-repository.js";
 import type { MediaRecord, MediaRepository } from "../ports/media-repository.js";
+
+const UPLOAD_IDEMPOTENCY_SCOPE = "media.upload";
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const ACTIVE_PROFILE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
 
 const MAX_VIDEO_BYTES = 10 * 1024 * 1024;
 
@@ -65,6 +70,7 @@ export interface ModeratedMediaUploadResult {
   moderationStatus: "APPROVED" | "PENDING";
   moderationQueued?: boolean;
   warning?: string;
+  replayed?: boolean;
 }
 
 export class MediaService {
@@ -101,6 +107,11 @@ export class MediaService {
       moderationState?: UgcModerationState;
       moderationReason?: string | null;
       moderatedAt?: Date | null;
+      idempotencyKey?: string;
+      preEncoded?: {
+        data: Buffer;
+        info: { width: number; height: number; size: number };
+      };
       moderationOutbox?: {
         eventType: string;
         payload: Record<string, unknown>;
@@ -114,6 +125,7 @@ export class MediaService {
     width: number | null;
     height: number | null;
     createdAt: string;
+    replayed?: boolean;
   }> {
     if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
       throw new AppError(
@@ -123,7 +135,44 @@ export class MediaService {
       );
     }
 
-    const encoded = await this.encodeImageForKind(kind, input);
+    const encoded =
+      options?.preEncoded ?? (await this.encodeImageForKind(kind, input));
+    const checksumSha256 = createHash("sha256")
+      .update(encoded.data)
+      .digest("hex");
+    const requestHash = computeMediaRequestHash(
+      ownerUserId,
+      kind,
+      checksumSha256,
+    );
+
+    if (options?.idempotencyKey && this.repository.findIdempotencyRecord) {
+      const existing = await this.repository.findIdempotencyRecord(
+        ownerUserId,
+        UPLOAD_IDEMPOTENCY_SCOPE,
+        options.idempotencyKey,
+      );
+      if (existing) {
+        if (existing.requestHash !== requestHash || !existing.resourceId) {
+          throw new AppError(
+            "IDEMPOTENCY_CONFLICT",
+            "Idempotency-Key was already used for a different image",
+            409,
+          );
+        }
+        const record =
+          (await this.repository.findModerationStatus?.(
+            existing.resourceId,
+            ownerUserId,
+          )) ?? (await this.repository.findOwnedById(existing.resourceId, ownerUserId));
+        if (record && !record.deletedAt) {
+          return {
+            ...presentMediaAsset(record, this.config.API_PUBLIC_URL),
+            replayed: true,
+          };
+        }
+      }
+    }
 
     const id = randomUUID();
     const directory = kindDirectory(kind);
@@ -150,9 +199,7 @@ export class MediaService {
         byteSize: encoded.info.size,
         width: encoded.info.width,
         height: encoded.info.height,
-        checksumSha256: createHash("sha256")
-          .update(encoded.data)
-          .digest("hex"),
+        checksumSha256,
         ...(options?.moderationState !== undefined
           ? { moderationState: options.moderationState }
           : {}),
@@ -165,10 +212,53 @@ export class MediaService {
         ...(options?.moderationOutbox
           ? { moderationOutbox: options.moderationOutbox }
           : {}),
+        ...(options?.idempotencyKey
+          ? {
+              idempotency: {
+                scope: UPLOAD_IDEMPOTENCY_SCOPE,
+                key: options.idempotencyKey,
+                requestHash,
+                expiresAt: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
+              },
+            }
+          : {}),
       });
       return presentMediaAsset(record, this.config.API_PUBLIC_URL);
     } catch (error: unknown) {
       await unlink(absolutePath).catch(() => undefined);
+      if (
+        error instanceof MediaIdempotencyRaceError &&
+        options?.idempotencyKey &&
+        this.repository.findIdempotencyRecord
+      ) {
+        const winning = await this.repository.findIdempotencyRecord(
+          ownerUserId,
+          UPLOAD_IDEMPOTENCY_SCOPE,
+          options.idempotencyKey,
+        );
+        if (winning?.resourceId && winning.requestHash === requestHash) {
+          const record =
+            (await this.repository.findModerationStatus?.(
+              winning.resourceId,
+              ownerUserId,
+            )) ??
+            (await this.repository.findOwnedById(
+              winning.resourceId,
+              ownerUserId,
+            ));
+          if (record && !record.deletedAt) {
+            return {
+              ...presentMediaAsset(record, this.config.API_PUBLIC_URL),
+              replayed: true,
+            };
+          }
+        }
+        throw new AppError(
+          "IDEMPOTENCY_CONFLICT",
+          "Idempotency-Key was already used for a different image",
+          409,
+        );
+      }
       throw error;
     }
   }
@@ -179,6 +269,7 @@ export class MediaService {
     input: Buffer,
     requestId?: string,
     signal?: AbortSignal,
+    idempotencyKey?: string,
   ): Promise<ModeratedMediaUploadResult> {
     const moderator =
       this.imageModeration ?? new FailClosedImageModerationClient();
@@ -193,12 +284,79 @@ export class MediaService {
       );
     }
 
+    const encoded = await this.encodeImageForKind(kind, input);
+    const checksumSha256 = createHash("sha256")
+      .update(encoded.data)
+      .digest("hex");
+    const requestHash = computeMediaRequestHash(
+      ownerUserId,
+      kind,
+      checksumSha256,
+    );
+
+    if (idempotencyKey && this.repository.findIdempotencyRecord) {
+      const existingKey = await this.repository.findIdempotencyRecord(
+        ownerUserId,
+        UPLOAD_IDEMPOTENCY_SCOPE,
+        idempotencyKey,
+      );
+      if (existingKey) {
+        if (existingKey.requestHash !== requestHash || !existingKey.resourceId) {
+          throw new AppError(
+            "IDEMPOTENCY_CONFLICT",
+            "Idempotency-Key was already used for a different image",
+            409,
+          );
+        }
+        const existingRecord =
+          (await this.repository.findModerationStatus?.(
+            existingKey.resourceId,
+            ownerUserId,
+          )) ??
+          (await this.repository.findOwnedById(
+            existingKey.resourceId,
+            ownerUserId,
+          ));
+        if (existingRecord) {
+          return this.presentReplayedProfileUpload(
+            existingRecord,
+            ownerUserId,
+            kind,
+            requestId,
+          );
+        }
+      }
+    }
+
+    if (
+      this.profileModerationMode === "async" &&
+      this.repository.findActivePendingProfileMediaByChecksum
+    ) {
+      const activePending =
+        await this.repository.findActivePendingProfileMediaByChecksum(
+          ownerUserId,
+          kind,
+          checksumSha256,
+          new Date(Date.now() - ACTIVE_PROFILE_DEDUP_WINDOW_MS),
+        );
+      if (activePending) {
+        return this.presentReplayedProfileUpload(
+          activePending,
+          ownerUserId,
+          kind,
+          requestId,
+        );
+      }
+    }
+
     if (this.profileModerationMode === "async") {
       const asset = await this.uploadImage(ownerUserId, kind, input, {
+        preEncoded: encoded,
         visibility: MediaVisibility.PRIVATE,
         moderationState: "PENDING",
         moderationReason: "image:moderation_queued",
         moderatedAt: new Date(),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
         moderationOutbox: {
           eventType: MEDIA_IMAGE_MODERATION_EVENT,
           payload: {
@@ -208,16 +366,18 @@ export class MediaService {
           },
         },
       });
-      this.onModerationQueued?.();
+      if (!asset.replayed) {
+        this.onModerationQueued?.();
+      }
       return {
         asset,
         moderationStatus: "PENDING",
         moderationQueued: true,
         warning: "Checking image...",
+        ...(asset.replayed ? { replayed: true } : {}),
       };
     }
 
-    const encoded = await this.encodeImageForKind(kind, input);
     const id = randomUUID();
     const directory = kindDirectory(kind);
     let verdict;
@@ -281,14 +441,22 @@ export class MediaService {
         byteSize: encoded.info.size,
         width: encoded.info.width,
         height: encoded.info.height,
-        checksumSha256: createHash("sha256")
-          .update(encoded.data)
-          .digest("hex"),
+        checksumSha256,
         moderationState: isApproved ? "APPROVED" : "PENDING",
         moderationReason: isApproved
           ? null
           : `image:manual_review(score=${verdict.nsfwScore.toFixed(2)},conf=${verdict.confidence.toFixed(2)})`,
         moderatedAt: isApproved ? null : new Date(),
+        ...(idempotencyKey
+          ? {
+              idempotency: {
+                scope: UPLOAD_IDEMPOTENCY_SCOPE,
+                key: idempotencyKey,
+                requestHash,
+                expiresAt: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
+              },
+            }
+          : {}),
       });
       return {
         asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
@@ -297,8 +465,114 @@ export class MediaService {
       };
     } catch (error: unknown) {
       await unlink(absolutePath).catch(() => undefined);
+      if (
+        error instanceof MediaIdempotencyRaceError &&
+        idempotencyKey &&
+        this.repository.findIdempotencyRecord
+      ) {
+        const winning = await this.repository.findIdempotencyRecord(
+          ownerUserId,
+          UPLOAD_IDEMPOTENCY_SCOPE,
+          idempotencyKey,
+        );
+        if (winning?.resourceId && winning.requestHash === requestHash) {
+          const existingRecord =
+            (await this.repository.findModerationStatus?.(
+              winning.resourceId,
+              ownerUserId,
+            )) ??
+            (await this.repository.findOwnedById(
+              winning.resourceId,
+              ownerUserId,
+            ));
+          if (existingRecord) {
+            return this.presentReplayedProfileUpload(
+              existingRecord,
+              ownerUserId,
+              kind,
+              requestId,
+            );
+          }
+        }
+        throw new AppError(
+          "IDEMPOTENCY_CONFLICT",
+          "Idempotency-Key was already used for a different image",
+          409,
+        );
+      }
       throw error;
     }
+  }
+
+  private async presentReplayedProfileUpload(
+    record: MediaRecord,
+    ownerUserId: string,
+    kind: MediaKind,
+    requestId?: string,
+  ): Promise<ModeratedMediaUploadResult> {
+    if (record.moderationState === "REJECTED" || record.deletedAt) {
+      throw new AppError(
+        "CONTENT_REJECTED",
+        "Image rejected because it violates content guidelines.",
+        422,
+      );
+    }
+    if (
+      record.moderationState === "APPROVED" &&
+      record.visibility === MediaVisibility.PUBLIC
+    ) {
+      return {
+        asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
+        moderationStatus: "APPROVED",
+        replayed: true,
+      };
+    }
+
+    if (
+      this.profileModerationMode === "async" &&
+      record.moderationReason === "image:moderation_unavailable" &&
+      this.repository.resetPendingModeration
+    ) {
+      const updated = await this.repository.resetPendingModeration(
+        record.id,
+        ownerUserId,
+        MEDIA_IMAGE_MODERATION_EVENT,
+        {
+          ownerUserId,
+          kind,
+          ...(requestId ? { requestId } : {}),
+        },
+      );
+      this.onModerationQueued?.();
+      return {
+        asset: presentMediaAsset(updated ?? record, this.config.API_PUBLIC_URL),
+        moderationStatus: "PENDING",
+        moderationQueued: true,
+        warning: "Checking image...",
+        replayed: true,
+      };
+    }
+
+    if (
+      record.moderationReason === "image:moderation_queued" ||
+      record.moderationReason === "image:moderation_retrying" ||
+      record.moderationReason === "image:moderation_unavailable"
+    ) {
+      return {
+        asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
+        moderationStatus: "PENDING",
+        moderationQueued: true,
+        warning: "Checking image...",
+        replayed: true,
+      };
+    }
+
+    return {
+      asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
+      moderationStatus: "PENDING",
+      warning: "Photo submitted for admin review.",
+      replayed: true,
+    };
   }
 
   async getModerationStatus(
@@ -341,13 +615,90 @@ export class MediaService {
         reason: "Moderation temporarily unavailable; please retry.",
       };
     }
-    if (record.moderationReason === "image:moderation_queued") {
+    if (
+      record.moderationReason === "image:moderation_queued" ||
+      record.moderationReason === "image:moderation_retrying"
+    ) {
       return { status: "QUEUED" };
     }
     return {
       status: "MANUAL_REVIEW",
       reason: "Photo submitted for admin review.",
     };
+  }
+
+  async retryProfileModeration(
+    mediaId: string,
+    ownerUserId: string,
+    requestId?: string,
+  ): Promise<{
+    status: "APPROVED" | "QUEUED" | "MANUAL_REVIEW" | "REJECTED" | "UNAVAILABLE";
+    asset?: ReturnType<typeof presentMediaAsset>;
+    reason?: string;
+  }> {
+    if (!this.repository.findModerationStatus) {
+      throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
+    }
+    const record = await this.repository.findModerationStatus(
+      mediaId,
+      ownerUserId,
+    );
+    if (!record) {
+      throw new AppError("MEDIA_NOT_FOUND", "Media not found", 404);
+    }
+    if (
+      record.moderationState === "APPROVED" &&
+      record.visibility === MediaVisibility.PUBLIC &&
+      !record.deletedAt
+    ) {
+      return {
+        status: "APPROVED",
+        asset: presentMediaAsset(record, this.config.API_PUBLIC_URL),
+      };
+    }
+    if (record.moderationState === "REJECTED" || record.deletedAt) {
+      return {
+        status: "REJECTED",
+        reason: "Image rejected because it violates content guidelines.",
+      };
+    }
+
+    const canRetryPending =
+      record.moderationReason === null ||
+      record.moderationReason === "image:moderation_queued" ||
+      record.moderationReason === "image:moderation_retrying" ||
+      record.moderationReason === "image:moderation_unavailable";
+    if (!canRetryPending) {
+      return {
+        status: "MANUAL_REVIEW",
+        reason: "Photo submitted for admin review.",
+      };
+    }
+
+    const moderator =
+      this.imageModeration ?? new FailClosedImageModerationClient();
+    if (moderator instanceof FailClosedImageModerationClient) {
+      throw new AppError(
+        "MODERATION_UNAVAILABLE",
+        "Moderation is temporarily unavailable. Please retry.",
+        503,
+      );
+    }
+
+    if (this.repository.resetPendingModeration) {
+      await this.repository.resetPendingModeration(
+        record.id,
+        ownerUserId,
+        MEDIA_IMAGE_MODERATION_EVENT,
+        {
+          ownerUserId,
+          kind: record.kind,
+          ...(requestId ? { requestId } : {}),
+        },
+      );
+    }
+    this.onModerationQueued?.();
+    return { status: "QUEUED" };
   }
 
   private async encodeImageForKind(
@@ -911,4 +1262,14 @@ async function moveFile(from: string, to: string): Promise<void> {
     await copyFile(from, to);
     await unlink(from).catch(() => undefined);
   }
+}
+
+function computeMediaRequestHash(
+  ownerUserId: string,
+  kind: MediaKind,
+  checksumSha256: string,
+): string {
+  return createHash("sha256")
+    .update(`${ownerUserId}:${kind}:${checksumSha256}`)
+    .digest("hex");
 }
