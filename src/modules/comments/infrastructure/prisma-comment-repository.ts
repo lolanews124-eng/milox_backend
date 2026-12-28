@@ -16,6 +16,7 @@ import {
   visiblePostContentWhere,
   visiblePostWhere,
 } from "../../posts/infrastructure/post-query-policy.js";
+import { syncPostCommentCounts } from "./comment-count-sync.js";
 import { commentViewSelect } from "./comment-query-policy.js";
 
 export class PrismaCommentRepository implements CommentRepository {
@@ -63,17 +64,21 @@ export class PrismaCommentRepository implements CommentRepository {
         },
         select: { id: true },
       });
-      // commentCount / replyCount are total engagement (human + automated).
-      // Organic-only popularity stays in feed trendingScore.
-      await transaction.post.update({
-        where: { id: data.postId },
-        data: { commentCount: { increment: 1 } },
-      });
-      if (parent) {
-        await transaction.comment.update({
-          where: { id: parent.id },
-          data: { replyCount: { increment: 1 } },
+      const isVisibleImmediately =
+        data.isHidden !== true &&
+        (!data.moderationState || data.moderationState === "APPROVED");
+      // commentCount / replyCount reflect globally visible comments.
+      if (isVisibleImmediately) {
+        await transaction.post.update({
+          where: { id: data.postId },
+          data: { commentCount: { increment: 1 } },
         });
+        if (parent) {
+          await transaction.comment.update({
+            where: { id: parent.id },
+            data: { replyCount: { increment: 1 } },
+          });
+        }
       }
 
       const replyRecipientId =
@@ -206,24 +211,28 @@ export class PrismaCommentRepository implements CommentRepository {
         where: deleteWhere,
         data: { deletedAt, isHidden: true },
       });
-      if (deletedCount > 0) {
-        await transaction.post.updateMany({
-          where: {
-            id: comment.postId,
-            commentCount: { gte: deletedCount },
-          },
-          data: { commentCount: { decrement: deletedCount } },
-        });
-      }
-      if (comment.parentId) {
-        await transaction.comment.updateMany({
-          where: {
-            id: comment.parentId,
-            replyCount: { gt: 0 },
-            deletedAt: null,
-          },
-          data: { replyCount: { decrement: 1 } },
-        });
+      if (typeof transaction.$executeRaw === "function") {
+        await syncPostCommentCounts(transaction, [comment.postId]);
+      } else {
+        if (deletedCount > 0) {
+          await transaction.post.updateMany({
+            where: {
+              id: comment.postId,
+              commentCount: { gte: deletedCount },
+            },
+            data: { commentCount: { decrement: deletedCount } },
+          });
+        }
+        if (comment.parentId) {
+          await transaction.comment.updateMany({
+            where: {
+              id: comment.parentId,
+              replyCount: { gt: 0 },
+              deletedAt: null,
+            },
+            data: { replyCount: { decrement: 1 } },
+          });
+        }
       }
       await transaction.outboxEvent.create({
         data: {

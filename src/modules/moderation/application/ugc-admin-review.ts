@@ -12,6 +12,7 @@ import {
 } from "@prisma/client";
 
 import { AppError } from "../../../shared/errors/app-error.js";
+import { syncPostCommentCounts } from "../../comments/infrastructure/comment-count-sync.js";
 
 export async function listPendingUgc(
   database: PrismaClient,
@@ -417,20 +418,27 @@ export async function resolveUgcReview(
   }
 
   if (input.resourceType === "comment") {
-    const updated = await database.comment.updateMany({
+    const target = await database.comment.findFirst({
       where: { id: input.resourceId, deletedAt: null },
-      data: {
-        moderationState: state,
-        moderatedAt: now,
-        isHidden: state !== UgcModerationState.APPROVED,
-        ...(input.action === "remove" ? { deletedAt: now, isHidden: true } : {}),
-        moderationReason:
-          input.action === "approve" ? null : `admin:${input.action}`,
-      },
+      select: { postId: true },
     });
-    if (updated.count === 0) {
+    if (!target) {
       throw new AppError("NOT_FOUND", "Comment not found", 404);
     }
+    await database.$transaction(async (transaction) => {
+      await transaction.comment.updateMany({
+        where: { id: input.resourceId, deletedAt: null },
+        data: {
+          moderationState: state,
+          moderatedAt: now,
+          isHidden: state !== UgcModerationState.APPROVED,
+          ...(input.action === "remove" ? { deletedAt: now, isHidden: true } : {}),
+          moderationReason:
+            input.action === "approve" ? null : `admin:${input.action}`,
+        },
+      });
+      await syncPostCommentCounts(transaction, [target.postId]);
+    });
     await database.auditLog.create({
       data: {
         actorType: "ADMIN",

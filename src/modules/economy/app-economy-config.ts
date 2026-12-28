@@ -5,7 +5,7 @@ import { DEFAULT_USD_INR_RATE } from "../payments/application/payment-money.js";
 export const APP_ECONOMY_CONFIG_ID = "default";
 
 /** Fallback when DB row is missing / not migrated yet. */
-export const DEFAULT_FREE_DAILY_INTEREST_GRANTS = 10;
+export const DEFAULT_FREE_DAILY_INTEREST_GRANTS = 5;
 
 /** Lifetime free outbound chat messages before messaging plan is required. */
 export const DEFAULT_FREE_MESSAGE_LIMIT = 50;

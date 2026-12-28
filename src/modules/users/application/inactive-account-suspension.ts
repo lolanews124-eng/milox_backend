@@ -7,6 +7,7 @@ import {
 } from "@prisma/client";
 
 import { notifyIndexNow } from "../../../infrastructure/indexnow.js";
+import { syncCommentCountsForUser } from "../../comments/infrastructure/comment-count-sync.js";
 import {
   activitySignalSource,
   computeLastActivityAt,
@@ -302,6 +303,7 @@ async function suspendOneInactiveAccount(
       where: { userId: input.userId, revokedAt: null },
       data: { revokedAt: input.now },
     });
+    await syncCommentCountsForUser(tx, input.userId);
 
     // ModerationAction.actorId is required (staff FK) — system job uses AuditLog only.
     await tx.auditLog.create({

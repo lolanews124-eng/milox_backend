@@ -29,6 +29,7 @@ import {
   publicAuthorSelect,
   visibleUserCardWhere,
 } from "../../posts/infrastructure/post-query-policy.js";
+import { syncCommentCountsForUser } from "../../comments/infrastructure/comment-count-sync.js";
 import { readPremiumStatus } from "./prisma-profile-view-repository.js";
 
 const profileSelect = {
@@ -435,6 +436,7 @@ export class PrismaUserRepository implements UserRepository {
           where: { authorId: userId, deletedAt: null, isHidden: false },
           data: { isHidden: true },
         });
+        await syncCommentCountsForUser(transaction, userId);
         const pendingInterests = await transaction.interest.findMany({
           where: {
             status: InterestStatus.PENDING,

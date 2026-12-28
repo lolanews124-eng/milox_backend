@@ -17,7 +17,6 @@ import type {
 import {
   CannotInterestSelfError,
   InterestConflictError,
-  InterestDailyLimitError,
   InterestIdempotencyConflictError,
 } from "../application/ports/interest-repository.js";
 import type {
@@ -108,9 +107,6 @@ export class PrismaInterestRepository implements InterestRepository {
             createdAt: { gte: startOfUtcDay() },
           },
         });
-        if (sentToday >= data.dailyLimit) {
-          throw new InterestDailyLimitError();
-        }
 
         const interestSendCost = data.interestPricing.waiveCost
           ? 0

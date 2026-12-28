@@ -40,6 +40,7 @@ import {
   ensureMobileAppConfig,
   MOBILE_APP_CONFIG_ID,
 } from "../../app-release/mobile-app-config.js";
+import { syncCommentCountsForUser, syncPostCommentCounts } from "../../comments/infrastructure/comment-count-sync.js";
 import {
   PhotoReasonRequiredError,
   removeOwnedPhoto,
@@ -1113,6 +1114,12 @@ export class PrismaAdminRepository implements AdminRepository {
             data: { revokedAt: now },
           });
         }
+        if (
+          data.status === UserStatus.ACTIVE ||
+          target.status === UserStatus.ACTIVE
+        ) {
+          await syncCommentCountsForUser(transaction, target.id);
+        }
         await transaction.moderationAction.create({
           data: {
             actorId: actor.id,
@@ -1984,6 +1991,7 @@ export class PrismaAdminRepository implements AdminRepository {
         data: { isHidden: data.isHidden },
         select: commentAdminSelect,
       });
+      await syncPostCommentCounts(transaction, [comment.postId]);
       const actionCode = data.isHidden ? "COMMENT_HIDDEN" : "COMMENT_UNHIDDEN";
       await transaction.moderationAction.create({
         data: {
@@ -2017,6 +2025,7 @@ export class PrismaAdminRepository implements AdminRepository {
         data: { deletedAt: now, isHidden: true },
         select: commentAdminSelect,
       });
+      await syncPostCommentCounts(transaction, [comment.postId]);
       await transaction.moderationAction.create({
         data: {
           actorId: data.actorId,
@@ -4473,6 +4482,7 @@ export class PrismaAdminRepository implements AdminRepository {
       transaction: Prisma.TransactionClient,
       comment: {
         id: string;
+        postId: string;
         authorId: string;
         isHidden: boolean;
         deletedAt: Date | null;
@@ -4496,6 +4506,7 @@ export class PrismaAdminRepository implements AdminRepository {
           where: { id: commentId },
           select: {
             id: true,
+            postId: true,
             authorId: true,
             isHidden: true,
             deletedAt: true,

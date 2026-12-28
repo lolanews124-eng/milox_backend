@@ -12,6 +12,7 @@ import {
   AdminStateConflictError,
 } from "../../admin/application/ports/admin-repository.js";
 import { removeOwnedPhoto } from "../../admin/application/remove-user-photo.js";
+import { syncCommentCountsForUser, syncPostCommentCounts } from "../../comments/infrastructure/comment-count-sync.js";
 import {
   computeProfileHealth,
   hidesContent,
@@ -81,7 +82,7 @@ const reportDetailSelect = {
       posterAsset: { select: { id: true, mimeType: true } },
     },
   },
-  comment: { select: { body: true, isHidden: true, deletedAt: true } },
+  comment: { select: { postId: true, body: true, isHidden: true, deletedAt: true } },
   message: { select: { body: true, deletedForEveryoneAt: true } },
 } satisfies Prisma.ReportSelect;
 
@@ -333,6 +334,9 @@ async function hideReportedContent(
       where: { id: report.commentId },
       data: { isHidden: true },
     });
+    if (report.comment?.postId) {
+      await syncPostCommentCounts(transaction, [report.comment.postId]);
+    }
   }
   if (report.messageId) {
     await transaction.message.update({
@@ -486,6 +490,7 @@ export async function moderateOpenReport(
       where: { id: report.reportedUserId },
       data: { status: UserStatus.SUSPENDED },
     });
+    await syncCommentCountsForUser(transaction, report.reportedUserId);
   }
 
   await transaction.report.update({

@@ -17,7 +17,7 @@ export interface CreateInterestData {
   message: string | null;
   idempotencyKey: string;
   requestHash: string;
-  dailyLimit: number;
+  dailyLimit?: number;
   interestPricing: InterestPricingInput;
 }
 

@@ -10,6 +10,7 @@ import {
   INACTIVE_ACCOUNT_POLICY_VERSION,
   INACTIVE_SUSPENSION_REASON,
 } from "./inactive-account-policy.js";
+import { syncCommentCountsForUser } from "../../comments/infrastructure/comment-count-sync.js";
 
 /** Distinct advisory lock from the suspend job. */
 const ADVISORY_LOCK_KEY = 814_230_015;
@@ -302,6 +303,7 @@ async function restoreOne(
     if (updated.count === 0) {
       return "skipped";
     }
+    await syncCommentCountsForUser(tx, candidate.userId);
 
     // Leave refresh sessions revoked — users must sign in again.
     await tx.auditLog.create({

@@ -8,10 +8,6 @@ import type { AppConfig } from "../../../../config/env.js";
 import { INTEREST_SEND_COST_POINTS } from "../../../../config/wallet-economy.js";
 import { AppError } from "../../../../shared/errors/app-error.js";
 import { getFreeDailyInterestGrants } from "../../../economy/app-economy-config.js";
-import {
-  hasUnlimitedInterests,
-  resolveUserEntitlements,
-} from "../../../premium/application/entitlements.js";
 import type { FeedCursorCodec } from "../../../feed/application/services/feed-cursor.js";
 import type {
   InterestPageQuery,
@@ -50,14 +46,8 @@ export class InterestService {
     idempotencyKey: string,
   ): Promise<{ item: object; replayed: boolean }> {
     const message = normalizeMessage(input.message);
-    const entitlements = await resolveUserEntitlements(
-      this.database,
-      senderId,
-      this.config.INTEREST_DAILY_LIMIT,
-    );
-    // Users get freeDailyGrants free interests per day, then pay Milox Points.
-    // Subscriptions grant included points up front instead of waiving point cost.
-    const dailyLimit = 9999;
+    // First freeDailyGrants interests per UTC day are free; subsequent sends cost
+    // 40 Milox Points with no arbitrary daily or hourly numeric sending cap.
     const waiveCost = false;
     const freeDailyGrants = await getFreeDailyInterestGrants(this.database);
     try {
@@ -70,7 +60,6 @@ export class InterestService {
           recipientId: input.recipientId,
           message,
         }),
-        dailyLimit,
         interestPricing: {
           baseCost: INTEREST_SEND_COST_POINTS,
           freeDailyGrants,

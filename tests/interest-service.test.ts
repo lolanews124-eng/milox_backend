@@ -49,7 +49,6 @@ describe("InterestService", () => {
       message: "hello anonymously",
       idempotencyKey: key,
       requestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-      dailyLimit: 9999,
       interestPricing: {
         baseCost: 40,
         freeDailyGrants: 10,

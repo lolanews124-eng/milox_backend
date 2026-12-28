@@ -1,7 +1,10 @@
 import { Router, type RequestHandler } from "express";
 
 import { asyncHandler } from "../../../shared/http/async-handler.js";
-import { createRateLimit } from "../../../shared/http/rate-limit.js";
+import {
+  authenticatedRateLimitKey,
+  createRateLimit,
+} from "../../../shared/http/rate-limit.js";
 import type { InterestController } from "./interest-controller.js";
 
 export interface InterestRouters {
@@ -16,14 +19,18 @@ export function createInterestRouters(
 ): InterestRouters {
   const interests = Router();
   const matches = Router();
-  const sendLimit = createRateLimit(30, 60 * 60 * 1000);
+  // High per-user flood guard stops tight automated loops without imposing
+  // arbitrary hourly/daily caps on legitimate users spending points.
+  const sendBurstLimit = createRateLimit(120, 60 * 1000, {
+    keyGenerator: authenticatedRateLimitKey,
+  });
   const actionLimit = createRateLimit(60, 10 * 60 * 1000);
 
   interests.post(
     "/",
     authenticate,
     requireVerified,
-    sendLimit,
+    sendBurstLimit,
     asyncHandler(controller.create),
   );
   interests.get(

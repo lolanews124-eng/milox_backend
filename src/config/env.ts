@@ -79,8 +79,8 @@ const envSchema = z
       .int()
       .nonnegative()
       .max(100)
-      .default(10),
-    WALLET_WELCOME_BONUS: z.coerce.number().int().nonnegative().default(500),
+      .default(5),
+    WALLET_WELCOME_BONUS: z.coerce.number().int().nonnegative().default(200),
     REFERRAL_REWARD_POINTS: z.coerce.number().int().nonnegative().default(100),
     POST_REWARD_POINTS: z.coerce.number().int().nonnegative().default(5),
     /** Minimum seconds between standard posts from the same user. */
