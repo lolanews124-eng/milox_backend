@@ -154,6 +154,9 @@ export class AdminController {
           ...(input.freeDailyInterestGrants !== undefined
             ? { freeDailyInterestGrants: input.freeDailyInterestGrants }
             : {}),
+          ...(input.welcomeBonusPoints !== undefined
+            ? { welcomeBonusPoints: input.welcomeBonusPoints }
+            : {}),
           ...(input.freeMessageLimit !== undefined
             ? { freeMessageLimit: input.freeMessageLimit }
             : {}),

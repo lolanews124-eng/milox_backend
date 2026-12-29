@@ -1323,6 +1323,8 @@ model AppEconomyConfig {
   usdInrRate               Float    @default(85)
   /// Free-tier users may send this many interests per UTC day at 0 points. 0 = no free interests.
   freeDailyInterestGrants  Int      @default(10)
+  /// Points credited to a new user's wallet on signup (editable in Admin).
+  welcomeBonusPoints       Int      @default(200)
   /// Lifetime free outbound chat messages before unlimited-messaging plan is required.
   freeMessageLimit         Int      @default(50)
   updatedAt                DateTime @updatedAt

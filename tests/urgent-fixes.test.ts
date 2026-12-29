@@ -8,6 +8,7 @@ import {
   resetConfigForTests,
   type AppConfig,
 } from "../src/config/env.js";
+import { updateEconomyConfigSchema } from "../src/modules/admin/presentation/admin-schemas.js";
 import { syncCommentCountsForUser } from "../src/modules/comments/infrastructure/comment-count-sync.js";
 import { PrismaCommentRepository } from "../src/modules/comments/infrastructure/prisma-comment-repository.js";
 import { FeedCursorCodec } from "../src/modules/feed/application/services/feed-cursor.js";
@@ -78,7 +79,7 @@ describe("Urgent fixes: comment counts, 200 signup bonus, unlimited paid interes
     expect($executeRaw).toHaveBeenCalledTimes(2);
   });
 
-  it("2. sets default WALLET_WELCOME_BONUS to 200 and credits exactly 200 points on signup", async () => {
+  it("2. reads welcomeBonusPoints from app_economy_configs (default 200), overrides stale env 500, and validates admin input", async () => {
     const prevEnv = { ...process.env };
     try {
       delete process.env.WALLET_WELCOME_BONUS;
@@ -89,28 +90,43 @@ describe("Urgent fixes: comment counts, 200 signup bonus, unlimited paid interes
       const cfg = getConfig();
       expect(cfg.WALLET_WELCOME_BONUS).toBe(200);
 
-      const walletCreate = vi.fn().mockResolvedValue({});
-      const txCreate = vi.fn().mockResolvedValue({});
-      const tx = {
-        wallet: { create: walletCreate },
-        walletTransaction: { create: txCreate },
-        referralCode: { create: vi.fn().mockResolvedValue({}) },
+      // Even if a stale cached env var says 500, DB welcomeBonusPoints wins.
+      const staleEnvCfg = { ...cfg, WALLET_WELCOME_BONUS: 500 };
+
+      const makeTx = (welcomeBonusPoints: number) => {
+        const walletCreate = vi.fn().mockResolvedValue({});
+        const txCreate = vi.fn().mockResolvedValue({});
+        const tx = {
+          appEconomyConfig: {
+            upsert: vi.fn().mockResolvedValue({
+              id: "default",
+              videoCallEnabled: true,
+              videoCallPointsPerMinute: 40,
+              videoCallRingTimeoutSec: 45,
+              usdInrRate: 90,
+              freeDailyInterestGrants: 5,
+              welcomeBonusPoints,
+              freeMessageLimit: 50_000,
+              updatedAt: new Date(),
+            }),
+          },
+          wallet: { create: walletCreate },
+          walletTransaction: { create: txCreate },
+        };
+        return { tx, walletCreate, txCreate };
       };
 
-      const repo = new PrismaRewardsRepository({} as PrismaClient, cfg);
-      await repo.bootstrapInTransaction(tx as never, {
+      const repo = new PrismaRewardsRepository({} as PrismaClient, staleEnvCfg);
+
+      const defaultRun = makeTx(200);
+      await repo.bootstrapInTransaction(defaultRun.tx as never, {
         userId: senderId,
         username: "sender",
       });
-
-      expect(walletCreate).toHaveBeenCalledWith({
-        data: {
-          userId: senderId,
-          balance: 200,
-          lifetimeEarned: 200,
-        },
+      expect(defaultRun.walletCreate).toHaveBeenCalledWith({
+        data: { userId: senderId, balance: 200, lifetimeEarned: 200 },
       });
-      expect(txCreate.mock.calls[0]?.[0]).toMatchObject({
+      expect(defaultRun.txCreate.mock.calls[0]?.[0]).toMatchObject({
         data: {
           walletUserId: senderId,
           type: WalletTransactionType.WELCOME_BONUS,
@@ -119,6 +135,34 @@ describe("Urgent fixes: comment counts, 200 signup bonus, unlimited paid interes
           idempotencyKey: `welcome:${senderId}`,
         },
       });
+
+      // Updating admin DB setting immediately updates subsequent signups.
+      const customRun = makeTx(350);
+      await repo.bootstrapInTransaction(customRun.tx as never, {
+        userId: senderId,
+        username: "sender2",
+      });
+      expect(customRun.walletCreate).toHaveBeenCalledWith({
+        data: { userId: senderId, balance: 350, lifetimeEarned: 350 },
+      });
+
+      // Setting 0 disables granting bonus points without failing wallet creation.
+      const zeroRun = makeTx(0);
+      await repo.bootstrapInTransaction(zeroRun.tx as never, {
+        userId: senderId,
+        username: "sender3",
+      });
+      expect(zeroRun.walletCreate).toHaveBeenCalledWith({
+        data: { userId: senderId, balance: 0, lifetimeEarned: 0 },
+      });
+      expect(zeroRun.txCreate).not.toHaveBeenCalled();
+
+      // Schema validation bounds (integer, >= 0, <= 100,000).
+      expect(updateEconomyConfigSchema.safeParse({ welcomeBonusPoints: 200 }).success).toBe(true);
+      expect(updateEconomyConfigSchema.safeParse({ welcomeBonusPoints: 0 }).success).toBe(true);
+      expect(updateEconomyConfigSchema.safeParse({ welcomeBonusPoints: -1 }).success).toBe(false);
+      expect(updateEconomyConfigSchema.safeParse({ welcomeBonusPoints: 12.5 }).success).toBe(false);
+      expect(updateEconomyConfigSchema.safeParse({ welcomeBonusPoints: 100_001 }).success).toBe(false);
     } finally {
       process.env = prevEnv;
       resetConfigForTests();

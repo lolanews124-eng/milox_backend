@@ -7,6 +7,7 @@ import {
 
 import type { AppConfig } from "../../../config/env.js";
 import { INTEREST_SEND_COST_POINTS } from "../../../config/wallet-economy.js";
+import { getWelcomeBonusPoints } from "../../economy/app-economy-config.js";
 import {
   generateReferralCode,
   normalizeReferralCode,
@@ -43,35 +44,44 @@ export class PrismaRewardsRepository implements RewardsRepository {
     transaction: Prisma.TransactionClient,
     input: SignupRewardsInput,
   ): Promise<void> {
+    const bonusPoints = await getWelcomeBonusPoints(
+      transaction,
+      this.config.WALLET_WELCOME_BONUS,
+    );
     await transaction.wallet.create({
       data: {
         userId: input.userId,
-        balance: this.config.WALLET_WELCOME_BONUS,
-        lifetimeEarned: this.config.WALLET_WELCOME_BONUS,
+        balance: bonusPoints,
+        lifetimeEarned: bonusPoints,
       },
     });
-    await transaction.walletTransaction.create({
-      data: {
-        walletUserId: input.userId,
-        type: WalletTransactionType.WELCOME_BONUS,
-        amount: this.config.WALLET_WELCOME_BONUS,
-        balanceAfter: this.config.WALLET_WELCOME_BONUS,
-        referenceType: "signup",
-        idempotencyKey: `welcome:${input.userId}`,
-        description: "Welcome Milox Points",
-      },
-    });
+    if (bonusPoints > 0) {
+      await transaction.walletTransaction.create({
+        data: {
+          walletUserId: input.userId,
+          type: WalletTransactionType.WELCOME_BONUS,
+          amount: bonusPoints,
+          balanceAfter: bonusPoints,
+          referenceType: "signup",
+          idempotencyKey: `welcome:${input.userId}`,
+          description: "Welcome Milox Points",
+        },
+      });
+    }
   }
 
   async getWalletSummary(userId: string): Promise<WalletSummary | null> {
-    const wallet = await this.database.wallet.findUnique({
-      where: { userId },
-      select: {
-        balance: true,
-        lifetimeEarned: true,
-        lifetimeSpent: true,
-      },
-    });
+    const [wallet, welcomeBonus] = await Promise.all([
+      this.database.wallet.findUnique({
+        where: { userId },
+        select: {
+          balance: true,
+          lifetimeEarned: true,
+          lifetimeSpent: true,
+        },
+      }),
+      getWelcomeBonusPoints(this.database, this.config.WALLET_WELCOME_BONUS),
+    ]);
     if (!wallet) return null;
     return {
       balance: wallet.balance,
@@ -79,7 +89,7 @@ export class PrismaRewardsRepository implements RewardsRepository {
       lifetimeSpent: wallet.lifetimeSpent,
       interestSendCost: INTEREST_SEND_COST_POINTS,
       postRewardPoints: this.config.POST_REWARD_POINTS,
-      welcomeBonus: this.config.WALLET_WELCOME_BONUS,
+      welcomeBonus,
       rewardedAdPoints: this.config.REWARDED_AD_POINTS,
       rewardedAdDailyLimit: this.config.REWARDED_AD_DAILY_LIMIT,
     };

@@ -143,6 +143,7 @@ export class AdminService {
     videoCallRingTimeoutSec?: number;
     usdInrRate?: number;
     freeDailyInterestGrants?: number;
+    welcomeBonusPoints?: number;
     freeMessageLimit?: number;
   }): Promise<object> {
     return presentEconomyConfig(

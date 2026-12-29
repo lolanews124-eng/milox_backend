@@ -7,6 +7,10 @@ export const APP_ECONOMY_CONFIG_ID = "default";
 /** Fallback when DB row is missing / not migrated yet. */
 export const DEFAULT_FREE_DAILY_INTEREST_GRANTS = 5;
 
+/** Default and upper bound for New User Welcome Bonus. */
+export const DEFAULT_WELCOME_BONUS_POINTS = 200;
+export const MAX_WELCOME_BONUS_POINTS = 100_000;
+
 /** Lifetime free outbound chat messages before messaging plan is required. */
 export const DEFAULT_FREE_MESSAGE_LIMIT = 50;
 
@@ -24,6 +28,8 @@ export type EconomyConfigView = {
    * 0 = no free interests (everyone pays points after premium waiver rules).
    */
   freeDailyInterestGrants: number;
+  /** Points credited to a new user's wallet on signup. */
+  welcomeBonusPoints: number;
   /**
    * Lifetime free outbound TEXT/IMAGE chat messages before unlimited-messaging
    * plan is required. Admin-managed; do not surface remaining count to clients
@@ -39,6 +45,17 @@ export function presentEconomyConfig(config: AppEconomyConfig): EconomyConfigVie
     Number.isFinite(config.freeDailyInterestGrants)
       ? Math.max(0, Math.min(100, Math.trunc(config.freeDailyInterestGrants)))
       : DEFAULT_FREE_DAILY_INTEREST_GRANTS;
+  const welcomeBonusPoints =
+    typeof config.welcomeBonusPoints === "number" &&
+    Number.isFinite(config.welcomeBonusPoints)
+      ? Math.max(
+          0,
+          Math.min(
+            MAX_WELCOME_BONUS_POINTS,
+            Math.trunc(config.welcomeBonusPoints),
+          ),
+        )
+      : DEFAULT_WELCOME_BONUS_POINTS;
   const freeMessageLimit =
     typeof config.freeMessageLimit === "number" &&
     Number.isFinite(config.freeMessageLimit)
@@ -53,6 +70,7 @@ export function presentEconomyConfig(config: AppEconomyConfig): EconomyConfigVie
         ? config.usdInrRate
         : DEFAULT_USD_INR_RATE,
     freeDailyInterestGrants: grants,
+    welcomeBonusPoints,
     freeMessageLimit,
     updatedAt: config.updatedAt.toISOString(),
   };
@@ -82,6 +100,20 @@ export async function getFreeDailyInterestGrants(
   return presentEconomyConfig(row).freeDailyInterestGrants;
 }
 
+export async function getWelcomeBonusPoints(
+  database: PrismaClient | Prisma.TransactionClient,
+  fallback = DEFAULT_WELCOME_BONUS_POINTS,
+): Promise<number> {
+  const maybeClient = database as {
+    appEconomyConfig?: { upsert?: unknown };
+  };
+  if (typeof maybeClient?.appEconomyConfig?.upsert !== "function") {
+    return Math.max(0, Math.min(MAX_WELCOME_BONUS_POINTS, Math.trunc(fallback)));
+  }
+  const row = await ensureAppEconomyConfig(database);
+  return presentEconomyConfig(row).welcomeBonusPoints;
+}
+
 export async function getFreeMessageLimit(
   database: PrismaClient | Prisma.TransactionClient,
 ): Promise<number> {
@@ -97,6 +129,7 @@ export async function updateAppEconomyConfig(
     videoCallRingTimeoutSec?: number;
     usdInrRate?: number;
     freeDailyInterestGrants?: number;
+    welcomeBonusPoints?: number;
     freeMessageLimit?: number;
   },
 ): Promise<AppEconomyConfig> {
@@ -119,6 +152,17 @@ export async function updateAppEconomyConfig(
             freeDailyInterestGrants: Math.max(
               0,
               Math.min(100, Math.trunc(data.freeDailyInterestGrants)),
+            ),
+          }
+        : {}),
+      ...(data.welcomeBonusPoints !== undefined
+        ? {
+            welcomeBonusPoints: Math.max(
+              0,
+              Math.min(
+                MAX_WELCOME_BONUS_POINTS,
+                Math.trunc(data.welcomeBonusPoints),
+              ),
             ),
           }
         : {}),

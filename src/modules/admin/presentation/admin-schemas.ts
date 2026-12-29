@@ -25,6 +25,8 @@ export const updateEconomyConfigSchema = z
     usdInrRate: z.number().min(1).max(1000).optional(),
     /** 0 = no free daily interests; max 100. */
     freeDailyInterestGrants: z.number().int().min(0).max(100).optional(),
+    /** Points awarded to new signups; 0 disables welcome bonus. */
+    welcomeBonusPoints: z.number().int().min(0).max(100_000).optional(),
     /** Lifetime free outbound chat messages before messaging plan. */
     freeMessageLimit: z.number().int().min(0).max(100_000).optional(),
   })
