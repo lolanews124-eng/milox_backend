@@ -4,7 +4,9 @@ import { AppError } from "../../../shared/errors/app-error.js";
 import { presentStrikeCatalog } from "../application/strike-catalog.js";
 import type { StrikeService } from "../application/strike-service.js";
 import {
+  listRedemptionsQuerySchema,
   listStrikeSendersQuerySchema,
+  redeemSparksSchema,
   sendStrikeSchema,
   strikeIdempotencyKeySchema,
 } from "./strike-schemas.js";
@@ -18,6 +20,55 @@ export class StrikeController {
       success: true,
       data: { items: presentStrikeCatalog() },
       meta: { requestId: _request.requestId },
+    });
+  };
+
+  getRedeemable = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const summary = await this.strikes.getRedeemableSummary(
+      requireUser(request),
+    );
+    response.status(200).json(success(request, summary));
+  };
+
+  redeem = async (request: Request, response: Response): Promise<void> => {
+    const { kinds } = redeemSparksSchema.parse(request.body as unknown);
+    const idempotencyKey = strikeIdempotencyKeySchema.parse(
+      request.header("Idempotency-Key"),
+    );
+    const result = await this.strikes.redeemSparks({
+      userId: requireUser(request),
+      kinds,
+      idempotencyKey,
+    });
+    response
+      .status(result.replayed ? 200 : 201)
+      .set("Idempotency-Replayed", String(result.replayed))
+      .json(success(request, result));
+  };
+
+  listRedemptions = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const query = listRedemptionsQuerySchema.parse(request.query);
+    const page = await this.strikes.listRedemptions({
+      userId: requireUser(request),
+      limit: query.limit,
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+    });
+    response.status(200).json({
+      success: true,
+      data: { items: page.items },
+      meta: {
+        pagination: {
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
+        },
+        requestId: request.requestId,
+      },
     });
   };
 

@@ -93,6 +93,8 @@ import {
   adminCallHistoryQuerySchema,
   updateVerifiedBadgeProductSchema,
   adminVerifiedBadgeOrderQuerySchema,
+  adminSparkRedemptionsQuerySchema,
+  adminSparkAbuseMonitorQuerySchema,
   adminVerifiedBadgeOrderIdParamSchema,
   adminVerifiedBadgeOrderActionSchema,
   resolveReportSchema,
@@ -807,6 +809,24 @@ export class AdminController {
   ): Promise<void> => {
     const query = adminWalletTransactionQuerySchema.parse(request.query);
     const data = await this.admin.listWalletTransactions(query);
+    response.status(200).json(success(request, data));
+  };
+
+  listSparkRedemptions = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const query = adminSparkRedemptionsQuerySchema.parse(request.query);
+    const data = await this.admin.listSparkRedemptions(query);
+    response.status(200).json(success(request, data));
+  };
+
+  getSparkAbuseMonitor = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const query = adminSparkAbuseMonitorQuerySchema.parse(request.query);
+    const data = await this.admin.getSparkAbuseMonitor(query.days);
     response.status(200).json(success(request, data));
   };
 

@@ -97,6 +97,11 @@ import {
 } from "../../../economy/app-economy-config.js";
 import { EmailCampaignService } from "../../../email-marketing/email-campaign-service.js";
 import type { CallService } from "../../../calls/application/call-service.js";
+import type { SocialStrikeKind } from "@prisma/client";
+import {
+  getAdminSparkAbuseMonitor,
+  listAdminSparkRedemptions,
+} from "../spark-redemption-admin.js";
 
 export class AdminService {
   private emailCampaigns: EmailCampaignService | null = null;
@@ -2654,6 +2659,34 @@ export class AdminService {
       },
       this.uploadRoot,
     );
+  }
+
+  async listSparkRedemptions(input: {
+    q?: string | undefined;
+    userId?: string | undefined;
+    kind?: SocialStrikeKind | undefined;
+    minPoints?: number | undefined;
+    maxPoints?: number | undefined;
+    from?: Date | undefined;
+    to?: Date | undefined;
+    page: number;
+    pageSize: number;
+  }): Promise<object> {
+    return listAdminSparkRedemptions(this.requireDatabase(), {
+      page: input.page,
+      pageSize: input.pageSize,
+      ...(input.q ? { q: input.q } : {}),
+      ...(input.userId ? { userId: input.userId } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.minPoints !== undefined ? { minPoints: input.minPoints } : {}),
+      ...(input.maxPoints !== undefined ? { maxPoints: input.maxPoints } : {}),
+      ...(input.from ? { from: input.from } : {}),
+      ...(input.to ? { to: input.to } : {}),
+    });
+  }
+
+  async getSparkAbuseMonitor(days: number): Promise<object> {
+    return getAdminSparkAbuseMonitor(this.requireDatabase(), days);
   }
 }
 

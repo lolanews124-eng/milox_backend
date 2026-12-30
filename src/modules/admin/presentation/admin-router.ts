@@ -509,6 +509,18 @@ export function createAdminRouter(
     asyncHandler(controller.listWalletTransactions),
   );
   router.get(
+    "/strikes/redemptions",
+    readLimit,
+    adminOnly,
+    asyncHandler(controller.listSparkRedemptions),
+  );
+  router.get(
+    "/strikes/abuse-monitor",
+    readLimit,
+    adminOnly,
+    asyncHandler(controller.getSparkAbuseMonitor),
+  );
+  router.get(
     "/point-purchase-rates",
     readLimit,
     adminOnly,

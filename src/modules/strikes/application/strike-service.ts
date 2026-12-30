@@ -20,6 +20,14 @@ import {
   visiblePostWhere,
 } from "../../posts/infrastructure/post-query-policy.js";
 import {
+  getRedeemableSummary,
+  listRedemptions as listUserSparkRedemptions,
+  redeemSparks as executeSparkRedemption,
+  type RedeemSparksResult,
+  type RedeemableSummary,
+  type SparkRedemptionHistoryPage,
+} from "./spark-redemption.js";
+import {
   presentStrikeTotals,
   SOCIAL_STRIKE_LABELS,
   strikeCost,
@@ -64,6 +72,26 @@ export class StrikeService {
   ) {
     this.appConfig = config ?? getConfig();
     this.cursors = new FeedCursorCodec(this.appConfig.JWT_ACCESS_SECRET);
+  }
+
+  async getRedeemableSummary(userId: string): Promise<RedeemableSummary> {
+    return getRedeemableSummary(this.database, userId);
+  }
+
+  async redeemSparks(input: {
+    userId: string;
+    kinds: readonly SocialStrikeKind[];
+    idempotencyKey: string;
+  }): Promise<RedeemSparksResult> {
+    return executeSparkRedemption(this.database, input);
+  }
+
+  async listRedemptions(input: {
+    userId: string;
+    cursor?: string;
+    limit: number;
+  }): Promise<SparkRedemptionHistoryPage> {
+    return listUserSparkRedemptions(this.database, this.cursors, input);
   }
 
   async listProfileSenders(input: {

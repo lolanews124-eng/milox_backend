@@ -196,6 +196,7 @@ enum WalletTransactionType {
   POINTS_TRANSFER_IN
   SUBSCRIPTION_POINTS
   STRIKE_SEND
+  STRIKE_REDEEM
 }
 
 enum SocialStrikeKind {
@@ -497,6 +498,7 @@ model User {
   postShares                   PostShare[]
   socialStrikesSent            SocialStrike[]                @relation("SocialStrikeSender")
   socialStrikesReceived        SocialStrike[]                @relation("SocialStrikeRecipient")
+  strikeRedemptions            StrikeRedemption[]
   socialStrikePosts            SocialStrikePostSender[]
   socialStrikeSenders          SocialStrikeRecipientSender[] @relation("SocialStrikeRecipientSenders")
   socialStrikeTargets          SocialStrikeRecipientSender[] @relation("SocialStrikeRecipientTargets")
@@ -929,24 +931,46 @@ model SocialStrike {
   senderId       String           @db.Uuid
   recipientId    String           @db.Uuid
   postId         String?          @db.Uuid
+  redemptionId   String?          @db.Uuid
   kind           SocialStrikeKind
   pointsCharged  Int
   idempotencyKey String           @db.VarChar(64)
   createdAt      DateTime         @default(now())
 
-  sender    User  @relation("SocialStrikeSender", fields: [senderId], references: [id], onDelete: Cascade)
-  recipient User  @relation("SocialStrikeRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  post      Post? @relation(fields: [postId], references: [id], onDelete: Cascade)
+  sender     User              @relation("SocialStrikeSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient  User              @relation("SocialStrikeRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  post       Post?             @relation(fields: [postId], references: [id], onDelete: SetNull)
+  redemption StrikeRedemption? @relation(fields: [redemptionId], references: [id], onDelete: Restrict)
 
   @@unique([senderId, idempotencyKey])
   @@index([recipientId, createdAt])
   @@index([recipientId, kind, createdAt])
   @@index([recipientId, kind, senderId])
+  @@index([recipientId, redemptionId, kind, createdAt])
+  @@index([redemptionId])
   @@index([postId, createdAt])
   @@index([senderId, createdAt])
   @@index([postId, senderId])
   @@index([recipientId, senderId])
   @@map("social_strikes")
+}
+
+model StrikeRedemption {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @db.Uuid
+  sparkCount     Int
+  grossPoints    Int
+  creditedPoints Int
+  kindBreakdown  Json
+  idempotencyKey String   @db.VarChar(64)
+  createdAt      DateTime @default(now())
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  strikes SocialStrike[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("strike_redemptions")
 }
 
 model SocialStrikePostSender {

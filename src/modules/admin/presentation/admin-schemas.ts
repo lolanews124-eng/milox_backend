@@ -963,3 +963,18 @@ export const adminVerifiedBadgeOrderActionSchema = z
     note: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
+
+export const adminSparkRedemptionsQuerySchema = z.object({
+  q: z.string().trim().min(1).max(100).optional(),
+  userId: z.uuid().optional(),
+  kind: z.enum(["FIRE", "LOVE", "LIGHTNING", "DIAMOND", "ROYAL"]).optional(),
+  minPoints: z.coerce.number().int().min(0).max(100_000_000).optional(),
+  maxPoints: z.coerce.number().int().min(0).max(100_000_000).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+  ...offsetPageSchema,
+});
+
+export const adminSparkAbuseMonitorQuerySchema = z.object({
+  days: z.coerce.number().int().min(1).max(90).default(7),
+});

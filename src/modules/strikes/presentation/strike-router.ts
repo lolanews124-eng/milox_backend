@@ -25,11 +25,31 @@ export function createStrikeRouters(
   const strikeLimit = createRateLimit(40, 10 * 60 * 1000, {
     keyGenerator: authenticatedRateLimitKey,
   });
+  const redeemLimit = createRateLimit(10, 10 * 60 * 1000, {
+    keyGenerator: authenticatedRateLimitKey,
+  });
   const verifiedWrite = [authenticate, requireVerified, strikeLimit];
 
   catalog.get("/", (request, response) => {
     controller.catalog(request, response);
   });
+  catalog.get(
+    "/redeemable",
+    authenticate,
+    asyncHandler(controller.getRedeemable),
+  );
+  catalog.post(
+    "/redeem",
+    authenticate,
+    requireVerified,
+    redeemLimit,
+    asyncHandler(controller.redeem),
+  );
+  catalog.get(
+    "/redemptions",
+    authenticate,
+    asyncHandler(controller.listRedemptions),
+  );
 
   posts.post(
     "/:postId/strikes",
