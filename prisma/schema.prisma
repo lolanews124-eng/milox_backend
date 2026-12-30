@@ -940,6 +940,8 @@ model SocialStrike {
 
   @@unique([senderId, idempotencyKey])
   @@index([recipientId, createdAt])
+  @@index([recipientId, kind, createdAt])
+  @@index([recipientId, kind, senderId])
   @@index([postId, createdAt])
   @@index([senderId, createdAt])
   @@index([postId, senderId])

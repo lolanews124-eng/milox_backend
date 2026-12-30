@@ -128,8 +128,9 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     },
     posts.service,
   );
-  const strikes = createStrikeModule(database, {
+  const strikes = createStrikeModule(config, database, {
     authenticate: auth.authenticate,
+    optionalAuthenticate: auth.optionalAuthenticate,
     requireVerified: auth.requireVerified,
   });
   const feed = createFeedModule(

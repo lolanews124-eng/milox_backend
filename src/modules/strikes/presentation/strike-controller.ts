@@ -4,6 +4,7 @@ import { AppError } from "../../../shared/errors/app-error.js";
 import { presentStrikeCatalog } from "../application/strike-catalog.js";
 import type { StrikeService } from "../application/strike-service.js";
 import {
+  listStrikeSendersQuerySchema,
   sendStrikeSchema,
   strikeIdempotencyKeySchema,
 } from "./strike-schemas.js";
@@ -57,6 +58,32 @@ export class StrikeController {
       .status(result.replayed ? 200 : 201)
       .set("Idempotency-Replayed", String(result.replayed))
       .json(success(request, result));
+  };
+
+  listProfileSenders = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const { username } = usernameParamSchema.parse(request.params);
+    const query = listStrikeSendersQuerySchema.parse(request.query);
+    const page = await this.strikes.listProfileSenders({
+      username,
+      kind: query.kind,
+      limit: query.limit,
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+      ...(request.auth ? { viewerId: request.auth.userId } : {}),
+    });
+    response.status(200).json({
+      success: true,
+      data: { items: page.items },
+      meta: {
+        pagination: {
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
+        },
+        requestId: request.requestId,
+      },
+    });
   };
 }
 

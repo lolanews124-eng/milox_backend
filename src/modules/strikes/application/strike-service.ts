@@ -1,4 +1,5 @@
 import {
+  FollowStatus,
   Prisma,
   UserRole,
   UserStatus,
@@ -6,11 +7,18 @@ import {
   type SocialStrikeKind,
 } from "@prisma/client";
 
+import { getConfig, type AppConfig } from "../../../config/env.js";
 import { AppError } from "../../../shared/errors/app-error.js";
+import { FeedCursorCodec } from "../../feed/application/services/feed-cursor.js";
 import { debitWallet } from "../../rewards/infrastructure/prisma-rewards-repository.js";
 import { InsufficientWalletBalanceError } from "../../rewards/application/ports/rewards-repository.js";
 import { MILOX_OFFICIAL_USERNAME } from "../../official-chat/official-chat-config.js";
-import { visiblePostWhere } from "../../posts/infrastructure/post-query-policy.js";
+import { presentPublicAuthor } from "../../posts/application/post-view.js";
+import {
+  publicAuthorSelect,
+  visibleAuthorWhere,
+  visiblePostWhere,
+} from "../../posts/infrastructure/post-query-policy.js";
 import {
   presentStrikeTotals,
   SOCIAL_STRIKE_LABELS,
@@ -40,8 +48,178 @@ export interface SendStrikeResult {
   profile: ReturnType<typeof presentStrikeTotals>;
 }
 
+export interface StrikeSendersPage {
+  items: object[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
 export class StrikeService {
-  constructor(private readonly database: PrismaClient) {}
+  private readonly cursors: FeedCursorCodec;
+  private readonly appConfig: AppConfig;
+
+  constructor(
+    private readonly database: PrismaClient,
+    config?: AppConfig,
+  ) {
+    this.appConfig = config ?? getConfig();
+    this.cursors = new FeedCursorCodec(this.appConfig.JWT_ACCESS_SECRET);
+  }
+
+  async listProfileSenders(input: {
+    username: string;
+    kind: SocialStrikeKind;
+    viewerId?: string;
+    cursor?: string;
+    limit: number;
+  }): Promise<StrikeSendersPage> {
+    const decodedCursor = input.cursor
+      ? this.cursors.decode(input.cursor)
+      : undefined;
+    if (decodedCursor && decodedCursor.kind !== "chronological") {
+      throw new AppError(
+        "INVALID_CURSOR",
+        "This cursor cannot be used for strike senders",
+        400,
+      );
+    }
+
+    const usernameNormalized = input.username.replace(/^@/, "").toLowerCase();
+    const target = await this.database.user.findFirst({
+      where: {
+        usernameNormalized,
+        OR: [
+          visibleAuthorWhere(input.viewerId),
+          ...(usernameNormalized === MILOX_OFFICIAL_USERNAME
+            ? [
+                {
+                  isSystemAccount: true,
+                  status: UserStatus.ACTIVE,
+                  deletedAt: null,
+                  ...(input.viewerId
+                    ? {
+                        blocksInitiated: { none: { blockedId: input.viewerId } },
+                        blocksReceived: { none: { blockerId: input.viewerId } },
+                      }
+                    : {}),
+                },
+              ]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+
+    if (!target) {
+      const account = await this.database.user.findFirst({
+        where: { usernameNormalized },
+        select: { status: true, deletedAt: true },
+      });
+      if (
+        account &&
+        (account.deletedAt != null ||
+          account.status === UserStatus.PENDING_DELETION ||
+          account.status === UserStatus.DELETED)
+      ) {
+        throw new AppError("PROFILE_DELETED", "This profile is deleted", 410);
+      }
+      throw new AppError("NOT_FOUND", "User not found", 404);
+    }
+
+    const cursorHaving = decodedCursor
+      ? Prisma.sql`HAVING (
+          MAX(s."createdAt") < ${new Date(decodedCursor.createdAt)}
+          OR (
+            MAX(s."createdAt") = ${new Date(decodedCursor.createdAt)}
+            AND s."senderId" < ${decodedCursor.id}::uuid
+          )
+        )`
+      : Prisma.empty;
+    const blockFilter = input.viewerId
+      ? Prisma.sql`AND NOT EXISTS (
+          SELECT 1 FROM "blocks" b
+          WHERE (b."blockerId" = ${input.viewerId}::uuid AND b."blockedId" = u."id")
+             OR (b."blockerId" = u."id" AND b."blockedId" = ${input.viewerId}::uuid)
+        )`
+      : Prisma.empty;
+
+    const rows = await this.database.$queryRaw<
+      Array<{
+        senderId: string;
+        sparkCount: number;
+        lastSentAt: Date;
+      }>
+    >`
+      SELECT
+        s."senderId"::text AS "senderId",
+        COUNT(*)::int AS "sparkCount",
+        MAX(s."createdAt") AS "lastSentAt"
+      FROM "social_strikes" s
+      JOIN "users" u ON u."id" = s."senderId"
+      WHERE s."recipientId" = ${target.id}::uuid
+        AND s."kind" = ${input.kind}::"SocialStrikeKind"
+        AND u."status" = 'ACTIVE'
+        AND u."deletedAt" IS NULL
+        AND u."role" = 'USER'
+        AND u."isSystemAccount" = false
+        ${blockFilter}
+      GROUP BY s."senderId"
+      ${cursorHaving}
+      ORDER BY MAX(s."createdAt") DESC, s."senderId" DESC
+      LIMIT ${input.limit + 1}
+    `;
+
+    const hasMore = rows.length > input.limit;
+    const pageRows = rows.slice(0, input.limit);
+    if (pageRows.length === 0) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+
+    const senderIds = pageRows.map((row) => row.senderId);
+    const users = await this.database.user.findMany({
+      where: { id: { in: senderIds } },
+      select: {
+        ...publicAuthorSelect(),
+        followers: input.viewerId
+          ? {
+              where: {
+                followerId: input.viewerId,
+                status: { in: [FollowStatus.ACTIVE, FollowStatus.PENDING] },
+              },
+              select: { status: true },
+              take: 1,
+            }
+          : { select: { status: true }, take: 0 },
+      },
+    });
+    const usersById = new Map(users.map((entry) => [entry.id, entry]));
+
+    const items: object[] = [];
+    for (const row of pageRows) {
+      const sender = usersById.get(row.senderId);
+      if (!sender) continue;
+      items.push({
+        ...presentPublicAuthor(sender, this.appConfig),
+        sparkCount: Number(row.sparkCount),
+        lastSentAt: row.lastSentAt.toISOString(),
+      });
+    }
+
+    const last = pageRows.at(-1);
+    return {
+      items,
+      nextCursor:
+        hasMore && last
+          ? this.cursors.encode({
+              version: 1,
+              kind: "chronological",
+              id: last.senderId,
+              createdAt: last.lastSentAt.toISOString(),
+            })
+          : null,
+      hasMore,
+    };
+  }
 
   async sendToPost(input: {
     senderId: string;

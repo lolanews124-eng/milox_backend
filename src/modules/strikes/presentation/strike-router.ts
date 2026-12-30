@@ -16,6 +16,7 @@ export interface StrikeRouters {
 export function createStrikeRouters(
   controller: StrikeController,
   authenticate: RequestHandler,
+  optionalAuthenticate: RequestHandler,
   requireVerified: RequestHandler,
 ): StrikeRouters {
   const catalog = Router();
@@ -34,6 +35,11 @@ export function createStrikeRouters(
     "/:postId/strikes",
     ...verifiedWrite,
     asyncHandler(controller.sendToPost),
+  );
+  users.get(
+    "/:username/strikes/senders",
+    optionalAuthenticate,
+    asyncHandler(controller.listProfileSenders),
   );
   users.post(
     "/:username/strikes",
