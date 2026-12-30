@@ -75,6 +75,7 @@ import {
   adminPaymentFunnelQuerySchema,
   adminPaymentTransactionsQuerySchema,
   adminIncomeQuerySchema,
+  adminUnlimitedInterestsQuerySchema,
   createCmsPageSchema,
   createInterestTagSchema,
   createPremiumPlanSchema,
@@ -1157,6 +1158,21 @@ export class AdminController {
     const data = await this.admin.listPaymentTransactions({
       provider: query.provider,
       status: query.status,
+      page: query.page,
+      limit: query.limit,
+      ...(query.q ? { q: query.q } : {}),
+    });
+    response.status(200).json(success(request, data));
+  };
+
+  listUnlimitedInterestEntitlements = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const query = adminUnlimitedInterestsQuerySchema.parse(request.query);
+    const data = await this.admin.listUnlimitedInterestEntitlements({
+      status: query.status,
+      provider: query.provider,
       page: query.page,
       limit: query.limit,
       ...(query.q ? { q: query.q } : {}),

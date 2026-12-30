@@ -56,10 +56,15 @@ export class PaypalController {
               billingCycle: input.billingCycle as PremiumBillingCycle,
               ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
             })
-          : await this.checkout.createCheckout(userId, {
-              kind: "VERIFIED_BADGE",
-              ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
-            });
+          : input.kind === "UNLIMITED_INTERESTS_1_DAY"
+            ? await this.checkout.createCheckout(userId, {
+                kind: "UNLIMITED_INTERESTS_1_DAY",
+                ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
+              })
+            : await this.checkout.createCheckout(userId, {
+                kind: "VERIFIED_BADGE",
+                ...(input.paypalFunding ? { paypalFunding: input.paypalFunding } : {}),
+              });
     response.status(200).json({
       success: true,
       data,

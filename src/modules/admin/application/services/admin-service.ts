@@ -68,6 +68,7 @@ import {
 import { presentMobileAppConfig } from "../../../app-release/mobile-app-config.js";
 import type { AppConfig } from "../../../../config/env.js";
 import { paymentFunnelReport } from "../../../payments/application/paypal-settings.js";
+import { listUnlimitedInterestAdminReport } from "../../../payments/application/unlimited-interests.js";
 import {
   listUnifiedPaymentTransactions,
   type AdminTransactionProviderFilter,
@@ -1905,6 +1906,16 @@ export class AdminService {
     limit?: number | undefined;
   }): Promise<object> {
     return listUnifiedPaymentTransactions(this.requireDatabase(), options);
+  }
+
+  listUnlimitedInterestEntitlements(options: {
+    status?: "ALL" | "ACTIVE" | "EXPIRED" | "REVOKED" | undefined;
+    provider?: "ALL" | "GOOGLE_PLAY" | "RAZORPAY" | "PAYPAL" | undefined;
+    q?: string | undefined;
+    page?: number | undefined;
+    limit?: number | undefined;
+  }): Promise<object> {
+    return listUnlimitedInterestAdminReport(this.requireDatabase(), options);
   }
 
   async listCmsPages(options: {

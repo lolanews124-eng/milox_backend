@@ -36,6 +36,14 @@ export class InterestController {
   listOutgoing = (request: Request, response: Response): Promise<void> =>
     this.listInterests("outgoing", request, response);
 
+  getEntitlement = async (
+    request: Request,
+    response: Response,
+  ): Promise<void> => {
+    const data = await this.interests.getEntitlementStatus(requireUser(request));
+    response.status(200).json(success(request, data));
+  };
+
   accept = (request: Request, response: Response): Promise<void> =>
     this.change("accept", request, response);
 

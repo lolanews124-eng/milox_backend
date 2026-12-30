@@ -15,7 +15,8 @@ import { PaypalService } from "./paypal-service.js";
 type CheckoutInput =
   | { kind: "POINT_PACK"; packId: string }
   | { kind: "PREMIUM"; planId: string; billingCycle: PremiumBillingCycle }
-  | { kind: "VERIFIED_BADGE" };
+  | { kind: "VERIFIED_BADGE" }
+  | { kind: "UNLIMITED_INTERESTS_1_DAY" };
 
 export class RazorpayService {
   constructor(
@@ -253,6 +254,14 @@ export class RazorpayService {
             });
         }
       }
+    } else if (
+      orderId &&
+      (event.event === "payment.refunded" || event.event === "refund.processed")
+    ) {
+      await this.ledger.revokeCheckoutByOrderId(
+        orderId,
+        `Razorpay ${event.event}`,
+      );
     }
     return { ok: true };
   }

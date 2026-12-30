@@ -249,6 +249,13 @@ enum PaypalCheckoutKind {
   POINT_PACK
   PREMIUM
   VERIFIED_BADGE
+  UNLIMITED_INTERESTS_1_DAY
+}
+
+enum UnlimitedInterestEntitlementStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
 }
 
 enum PaypalCheckoutStatus {
@@ -532,6 +539,7 @@ model User {
   verifiedBadgeOrdersProcessed VerifiedBadgeOrder[]          @relation("VerifiedBadgeOrderProcessor")
   paypalCheckouts              PaypalCheckout[]
   googlePlayPurchases          GooglePlayPurchase[]
+  unlimitedInterestEntitlements UnlimitedInterestEntitlement[]
   moderationActions            ModerationAction[]            @relation("ModerationTargetUser")
   moderationActionsBy          ModerationAction[]            @relation("ModerationActor")
   idempotencyRecords           IdempotencyRecord[]
@@ -2117,7 +2125,8 @@ model PaypalCheckout {
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                       User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  unlimitedInterestEntitlement UnlimitedInterestEntitlement?
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
@@ -2186,12 +2195,42 @@ model GooglePlayPurchase {
   createdAt            DateTime                 @default(now())
   updatedAt            DateTime                 @updatedAt
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                       User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  unlimitedInterestEntitlement UnlimitedInterestEntitlement?
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@index([productId, status])
   @@map("google_play_purchases")
+}
+
+model UnlimitedInterestEntitlement {
+  id                   String                             @id @default(uuid()) @db.Uuid
+  userId               String                             @db.Uuid
+  productId            String                             @default("milox_unlimited_interests_1_day") @db.VarChar(128)
+  paymentProvider      PaymentGateway
+  paymentReference     String                             @db.VarChar(160)
+  paymentStatus        String                             @default("COMPLETED") @db.VarChar(32)
+  entitlementStatus    UnlimitedInterestEntitlementStatus @default(ACTIVE)
+  amountMinor          Int
+  currency             String                             @default("INR") @db.VarChar(8)
+  checkoutId           String?                            @unique @db.Uuid
+  googlePlayPurchaseId String?                            @unique @db.Uuid
+  purchasedAt          DateTime                           @default(now())
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  revokedReason        String?                            @db.VarChar(255)
+  createdAt            DateTime                           @default(now())
+  updatedAt            DateTime                           @updatedAt
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  checkout           PaypalCheckout?     @relation(fields: [checkoutId], references: [id], onDelete: SetNull)
+  googlePlayPurchase GooglePlayPurchase? @relation(fields: [googlePlayPurchaseId], references: [id], onDelete: SetNull)
+
+  @@index([userId, entitlementStatus, expiresAt])
+  @@index([entitlementStatus, expiresAt])
+  @@index([purchasedAt])
+  @@map("unlimited_interest_entitlements")
 }
 
 model GooglePlayRtdnEvent {

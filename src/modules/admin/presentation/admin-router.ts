@@ -714,6 +714,12 @@ export function createAdminRouter(
     asyncHandler(controller.listPaymentTransactions),
   );
   router.get(
+    "/unlimited-interests",
+    readLimit,
+    adminOnly,
+    asyncHandler(controller.listUnlimitedInterestEntitlements),
+  );
+  router.get(
     "/cms-pages",
     readLimit,
     adminOnly,

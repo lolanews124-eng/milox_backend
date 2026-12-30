@@ -17,6 +17,14 @@ import { AppError } from "../../../shared/errors/app-error.js";
 import { syncUserPremiumState } from "../../premium/application/entitlements.js";
 import type { VerifiedBadgeService } from "../../premium/application/verified-badge-service.js";
 import { creditWallet, debitWallet } from "../../rewards/infrastructure/prisma-rewards-repository.js";
+import {
+  grantUnlimitedInterests1DayTx,
+  revokeUnlimitedInterestsTx,
+  UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+  UNLIMITED_INTERESTS_1_DAY_DURATION_MS,
+  UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+  UNLIMITED_INTERESTS_1_DAY_PRODUCT_ID,
+} from "./unlimited-interests.js";
 import type {
   GooglePlayBillingGateway,
   GooglePlayProductPurchase,
@@ -30,7 +38,12 @@ export type VerifyGooglePlayInput = {
   packageName: string;
   orderId?: string | undefined;
   basePlanId?: string | undefined;
-  kind?: "POINT_PACK" | "PREMIUM" | "VERIFIED_BADGE" | undefined;
+  kind?:
+    | "POINT_PACK"
+    | "PREMIUM"
+    | "VERIFIED_BADGE"
+    | "UNLIMITED_INTERESTS_1_DAY"
+    | undefined;
   packId?: string | undefined;
   planId?: string | undefined;
   billingCycle?: PremiumBillingCycle | undefined;
@@ -69,6 +82,14 @@ type ResolvedCatalogItem =
       basePlanId: string | null;
       productType: GooglePlayProductType;
       durationDays: number;
+      catalogAmountMinor: number;
+      catalogCurrency: string;
+    }
+  | {
+      kind: "UNLIMITED_INTERESTS_1_DAY";
+      productId: string;
+      basePlanId: string | null;
+      productType: GooglePlayProductType;
       catalogAmountMinor: number;
       catalogCurrency: string;
     };
@@ -659,6 +680,12 @@ export class GooglePlayService {
           tx,
         );
         userNeedsPremiumSync = true;
+      } else if (locked.kind === PaypalCheckoutKind.UNLIMITED_INTERESTS_1_DAY) {
+        await revokeUnlimitedInterestsTx(tx, {
+          googlePlayPurchaseId: locked.id,
+          reason,
+          now,
+        });
       }
 
       const prevMeta =
@@ -813,7 +840,16 @@ export class GooglePlayService {
     userId: string,
     input: VerifyGooglePlayInput,
     tokenHash: string,
-    catalog: Extract<ResolvedCatalogItem, { kind: "POINT_PACK" | "VERIFIED_BADGE" | "PREMIUM" }>,
+    catalog: Extract<
+      ResolvedCatalogItem,
+      {
+        kind:
+          | "POINT_PACK"
+          | "VERIFIED_BADGE"
+          | "PREMIUM"
+          | "UNLIMITED_INTERESTS_1_DAY";
+      }
+    >,
   ) {
     const remote: GooglePlayProductPurchase = await this.gateway.getProductPurchase(
       input.packageName,
@@ -1240,6 +1276,7 @@ export class GooglePlayService {
       }
 
       let pointsCredited: number | null = purchase.pointsCredited;
+      let resolvedEntitlementExpiresAt = params.entitlementExpiresAt;
 
       if (params.catalog.kind === "POINT_PACK" && !purchase.fulfilledAt) {
         try {
@@ -1351,6 +1388,21 @@ export class GooglePlayService {
           },
           tx,
         );
+      } else if (
+        params.catalog.kind === "UNLIMITED_INTERESTS_1_DAY" &&
+        !purchase.fulfilledAt
+      ) {
+        const granted = await grantUnlimitedInterests1DayTx(tx, {
+          userId: params.userId,
+          paymentProvider: PaymentGateway.GOOGLE_PLAY,
+          paymentReference: params.orderId || params.tokenHash,
+          amountMinor: params.amountMinor,
+          currency: params.currency,
+          googlePlayPurchaseId: purchase.id,
+          now,
+        });
+        resolvedEntitlementExpiresAt = granted.entitlement.expiresAt;
+        pointsCredited = 0;
       }
 
       const updated = await tx.googlePlayPurchase.update({
@@ -1365,7 +1417,7 @@ export class GooglePlayService {
           amountMinor: params.amountMinor,
           currency: params.currency,
           pointsCredited,
-          entitlementExpiresAt: params.entitlementExpiresAt,
+          entitlementExpiresAt: resolvedEntitlementExpiresAt,
           verifiedAt: purchase.verifiedAt ?? now,
           fulfilledAt: purchase.fulfilledAt ?? now,
           auditMetadata: params.auditMetadata,
@@ -1477,6 +1529,9 @@ export class GooglePlayService {
     remoteExpiry: Date | null,
   ): Date | null {
     if (catalog.kind === "POINT_PACK") return null;
+    if (catalog.kind === "UNLIMITED_INTERESTS_1_DAY") {
+      return new Date(Date.now() + UNLIMITED_INTERESTS_1_DAY_DURATION_MS);
+    }
     if (remoteExpiry) return remoteExpiry;
     if (catalog.durationDays <= 0) return null;
     return new Date(Date.now() + catalog.durationDays * 86_400_000);
@@ -1485,6 +1540,20 @@ export class GooglePlayService {
   private async resolveCatalogItem(
     input: VerifyGooglePlayInput,
   ): Promise<ResolvedCatalogItem> {
+    if (input.productId === UNLIMITED_INTERESTS_1_DAY_PRODUCT_ID) {
+      if (input.kind && input.kind !== "UNLIMITED_INTERESTS_1_DAY") {
+        throw new AppError("VALIDATION_ERROR", "Product kind mismatch", 400);
+      }
+      return {
+        kind: "UNLIMITED_INTERESTS_1_DAY",
+        productId: UNLIMITED_INTERESTS_1_DAY_PRODUCT_ID,
+        basePlanId: null,
+        productType: GooglePlayProductType.CONSUMABLE,
+        catalogAmountMinor: UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+        catalogCurrency: UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+      };
+    }
+
     // 1. Check Verified Badge Product
     const badge = await this.verifiedBadge.getOrCreateProduct();
     if (

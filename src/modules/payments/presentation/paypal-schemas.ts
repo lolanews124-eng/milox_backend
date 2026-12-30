@@ -24,6 +24,12 @@ export const createPaypalCheckoutSchema = z.discriminatedUnion("kind", [
       paypalFunding: paypalFundingSchema,
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal("UNLIMITED_INTERESTS_1_DAY"),
+      paypalFunding: paypalFundingSchema,
+    })
+    .strict(),
 ]);
 
 export const verifyRazorpaySchema = z
@@ -70,7 +76,14 @@ export const verifyGooglePlaySchema = z
     packageName: z.string().trim().min(3).max(160),
     orderId: z.string().trim().min(1).max(128).optional(),
     basePlanId: z.string().trim().min(1).max(128).optional(),
-    kind: z.enum(["POINT_PACK", "PREMIUM", "VERIFIED_BADGE"]).optional(),
+    kind: z
+      .enum([
+        "POINT_PACK",
+        "PREMIUM",
+        "VERIFIED_BADGE",
+        "UNLIMITED_INTERESTS_1_DAY",
+      ])
+      .optional(),
     packId: z.uuid().optional(),
     planId: z.uuid().optional(),
     billingCycle: z.enum(["MONTHLY", "YEARLY", "ONE_TIME"]).optional(),

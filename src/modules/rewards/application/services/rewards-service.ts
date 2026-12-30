@@ -6,6 +6,10 @@ import {
   resolveInterestSendCost,
   resolveUserEntitlements,
 } from "../../../premium/application/entitlements.js";
+import {
+  getUnlimitedInterestStatus,
+  type UnlimitedInterestUserStatus,
+} from "../../../payments/application/unlimited-interests.js";
 import type { RewardsRepository } from "../ports/rewards-repository.js";
 import { RewardedAdDailyLimitError } from "../ports/rewards-repository.js";
 import { DailyCheckInAlreadyClaimedError } from "../ports/rewards-repository.js";
@@ -39,21 +43,23 @@ export class RewardsService {
     if (!wallet) {
       throw new AppError("WALLET_NOT_FOUND", "Milox Points not found", 404);
     }
-    const [entitlements, economy, sentToday, dailyCheckIn] = await Promise.all([
-      resolveUserEntitlements(
-        this.database,
-        userId,
-        this.config.INTEREST_DAILY_LIMIT,
-      ),
-      ensureAppEconomyConfig(this.database),
-      this.database.interest.count({
-        where: {
-          senderId: userId,
-          createdAt: { gte: startOfUtcDay() },
-        },
-      }),
-      this.repository.getDailyCheckInStatus(userId),
-    ]);
+    const [entitlements, economy, sentToday, dailyCheckIn, unlimitedInterests] =
+      await Promise.all([
+        resolveUserEntitlements(
+          this.database,
+          userId,
+          this.config.INTEREST_DAILY_LIMIT,
+        ),
+        ensureAppEconomyConfig(this.database),
+        this.database.interest.count({
+          where: {
+            senderId: userId,
+            createdAt: { gte: startOfUtcDay() },
+          },
+        }),
+        this.repository.getDailyCheckInStatus(userId),
+        getUnlimitedInterestStatus(this.database, userId),
+      ]);
 
     if (syncEngagement && dailyCheckIn.streakDays >= 7) {
       try {
@@ -87,12 +93,14 @@ export class RewardsService {
         ? Math.max(0, Math.min(100, Math.trunc(economy.freeDailyInterestGrants)))
         : this.config.FREE_DAILY_INTEREST_GRANTS;
     const baseInterestCost = balanced.interestSendCost;
-    const nextInterestCost = resolveInterestSendCost(
-      entitlements,
-      baseInterestCost,
-      sentToday,
-      freeDailyInterestGrants,
-    );
+    const nextInterestCost = unlimitedInterests.isActive
+      ? 0
+      : resolveInterestSendCost(
+          entitlements,
+          baseInterestCost,
+          sentToday,
+          freeDailyInterestGrants,
+        );
     return presentWallet({
       ...balanced,
       videoCallEnabled: economy.videoCallEnabled,
@@ -111,6 +119,7 @@ export class RewardsService {
       dailyCheckInStreak: dailyCheckIn.streakDays,
       dailyCheckInPoints: dailyCheckIn.points,
       dailyEngagement,
+      unlimitedInterests,
     });
   }
 
@@ -356,6 +365,7 @@ function presentWallet(wallet: {
   dailyCheckInStreak: number;
   dailyCheckInPoints: number;
   dailyEngagement: Awaited<ReturnType<typeof getDailyEngagement>>;
+  unlimitedInterests: UnlimitedInterestUserStatus;
 }) {
   return {
     balance: wallet.balance,
@@ -377,6 +387,9 @@ function presentWallet(wallet: {
     dailyCheckInStreak: wallet.dailyCheckInStreak,
     dailyCheckInPoints: wallet.dailyCheckInPoints,
     dailyEngagement: wallet.dailyEngagement,
+    unlimitedInterestsActive: wallet.unlimitedInterests.isActive,
+    unlimitedInterestsExpiresAt: wallet.unlimitedInterests.expiresAt,
+    unlimitedInterests: wallet.unlimitedInterests,
   };
 }
 

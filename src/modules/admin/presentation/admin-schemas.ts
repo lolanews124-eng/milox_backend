@@ -655,6 +655,14 @@ export const adminIncomeQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
+export const adminUnlimitedInterestsQuerySchema = z.object({
+  status: z.enum(["ALL", "ACTIVE", "EXPIRED", "REVOKED"]).default("ALL"),
+  provider: z.enum(["ALL", "GOOGLE_PLAY", "RAZORPAY", "PAYPAL"]).default("ALL"),
+  q: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export const updateMobileAppConfigSchema = z
   .object({
     latestVersion: z.string().trim().min(1).max(32).optional(),

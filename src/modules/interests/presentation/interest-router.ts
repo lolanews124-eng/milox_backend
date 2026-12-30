@@ -34,6 +34,11 @@ export function createInterestRouters(
     asyncHandler(controller.create),
   );
   interests.get(
+    "/entitlement",
+    authenticate,
+    asyncHandler(controller.getEntitlement),
+  );
+  interests.get(
     "/incoming",
     authenticate,
     asyncHandler(controller.listIncoming),

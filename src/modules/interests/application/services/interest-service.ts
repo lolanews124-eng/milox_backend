@@ -6,6 +6,10 @@ import type { PrismaClient } from "@prisma/client";
 
 import type { AppConfig } from "../../../../config/env.js";
 import { INTEREST_SEND_COST_POINTS } from "../../../../config/wallet-economy.js";
+import {
+  findActiveUnlimitedInterest,
+  getUnlimitedInterestStatus,
+} from "../../../payments/application/unlimited-interests.js";
 import { AppError } from "../../../../shared/errors/app-error.js";
 import { getFreeDailyInterestGrants } from "../../../economy/app-economy-config.js";
 import type { FeedCursorCodec } from "../../../feed/application/services/feed-cursor.js";
@@ -40,6 +44,27 @@ export class InterestService {
     private readonly database: PrismaClient,
   ) {}
 
+  async getEntitlementStatus(userId: string) {
+    const now = new Date();
+    const [status, freeDailyGrants, sentToday] = await Promise.all([
+      getUnlimitedInterestStatus(this.database, userId, now),
+      getFreeDailyInterestGrants(this.database),
+      this.repository.countInterestsSentToday(userId),
+    ]);
+    const freeRemaining = Math.max(0, freeDailyGrants - sentToday);
+    const effectiveCost = status.isActive || freeRemaining > 0
+      ? 0
+      : INTEREST_SEND_COST_POINTS;
+    return {
+      ...status,
+      interestsSentToday: sentToday,
+      freeDailyInterestGrants: freeDailyGrants,
+      freeInterestsRemaining: freeRemaining,
+      paidInterestCost: INTEREST_SEND_COST_POINTS,
+      effectiveInterestCost: effectiveCost,
+    };
+  }
+
   async create(
     senderId: string,
     input: { recipientId: string; message?: string | undefined },
@@ -50,6 +75,9 @@ export class InterestService {
     // 40 Milox Points with no arbitrary daily or hourly numeric sending cap.
     const waiveCost = false;
     const freeDailyGrants = await getFreeDailyInterestGrants(this.database);
+    const activeUnlimited = this.database
+      ? await findActiveUnlimitedInterest(this.database, senderId)
+      : null;
     try {
       const created = await this.repository.create({
         senderId,
@@ -63,7 +91,7 @@ export class InterestService {
         interestPricing: {
           baseCost: INTEREST_SEND_COST_POINTS,
           freeDailyGrants,
-          waiveCost,
+          waiveCost: waiveCost || Boolean(activeUnlimited),
         },
       });
       if (!created) throw new AppError("NOT_FOUND", "User not found", 404);

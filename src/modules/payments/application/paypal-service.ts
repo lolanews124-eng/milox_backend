@@ -14,7 +14,15 @@ import { randomUUID } from "node:crypto";
 import type { AppConfig } from "../../../config/env.js";
 import { AppError } from "../../../shared/errors/app-error.js";
 import { syncUserPremiumState } from "../../premium/application/entitlements.js";
-import { VerifiedBadgeService } from "../../premium/application/verified-badge-service.js";
+import type { VerifiedBadgeService } from "../../premium/application/verified-badge-service.js";
+import {
+  findActiveUnlimitedInterest,
+  grantUnlimitedInterests1DayTx,
+  revokeUnlimitedInterestsTx,
+  UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+  UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+  UNLIMITED_INTERESTS_1_DAY_TITLE,
+} from "./unlimited-interests.js";
 import { creditWallet } from "../../rewards/infrastructure/prisma-rewards-repository.js";
 import {
   paypalPaymentMatchesCheckout,
@@ -31,6 +39,7 @@ export const createPaypalOrderSchemaKind = [
   "POINT_PACK",
   "PREMIUM",
   "VERIFIED_BADGE",
+  "UNLIMITED_INTERESTS_1_DAY",
 ] as const;
 
 export class PaypalService {
@@ -46,7 +55,8 @@ export class PaypalService {
     input:
       | { kind: "POINT_PACK"; packId: string }
       | { kind: "PREMIUM"; planId: string; billingCycle: PremiumBillingCycle }
-      | { kind: "VERIFIED_BADGE" },
+      | { kind: "VERIFIED_BADGE" }
+      | { kind: "UNLIMITED_INTERESTS_1_DAY" },
     options?: {
       country?: string | null;
       chargeCurrency?: "INR" | "USD";
@@ -176,7 +186,8 @@ export class PaypalService {
     input:
       | { kind: "POINT_PACK"; packId: string }
       | { kind: "PREMIUM"; planId: string; billingCycle: PremiumBillingCycle }
-      | { kind: "VERIFIED_BADGE" },
+      | { kind: "VERIFIED_BADGE" }
+      | { kind: "UNLIMITED_INTERESTS_1_DAY" },
     money?: {
       chargeCurrency?: "INR" | "USD" | undefined;
       usdInrRate?: number | undefined;
@@ -210,7 +221,9 @@ export class PaypalService {
       };
     };
     const orderId =
-      event.event_type === "PAYMENT.CAPTURE.COMPLETED"
+      event.event_type === "PAYMENT.CAPTURE.COMPLETED" ||
+      event.event_type === "PAYMENT.CAPTURE.REFUNDED" ||
+      event.event_type === "PAYMENT.CAPTURE.REVERSED"
         ? event.resource?.supplementary_data?.related_ids?.order_id
         : event.resource?.id;
     if (
@@ -223,8 +236,52 @@ export class PaypalService {
         if (error instanceof AppError && error.code === "PAYPAL_NOT_COMPLETED") return;
         throw error;
       });
+    } else if (
+      event.event_type === "PAYMENT.CAPTURE.REFUNDED" ||
+      event.event_type === "PAYMENT.CAPTURE.REVERSED"
+    ) {
+      if (orderId) {
+        await this.revokeCheckoutByOrderId(orderId, `PayPal ${event.event_type}`);
+      } else if (event.resource?.id) {
+        await this.revokeCheckoutByCaptureId(
+          event.resource.id,
+          `PayPal ${event.event_type}`,
+        );
+      }
     }
     return { ok: true };
+  }
+
+  async revokeCheckoutByOrderId(orderId: string, reason: string): Promise<void> {
+    const checkout = await this.database.paypalCheckout.findUnique({
+      where: { paypalOrderId: orderId },
+      select: { id: true, kind: true },
+    });
+    if (!checkout) return;
+    await this.database.$transaction(async (tx) => {
+      if (checkout.kind === PaypalCheckoutKind.UNLIMITED_INTERESTS_1_DAY) {
+        await revokeUnlimitedInterestsTx(tx, {
+          checkoutId: checkout.id,
+          reason,
+        });
+      }
+    });
+  }
+
+  async revokeCheckoutByCaptureId(captureId: string, reason: string): Promise<void> {
+    const checkout = await this.database.paypalCheckout.findUnique({
+      where: { paypalCaptureId: captureId },
+      select: { id: true, kind: true },
+    });
+    if (!checkout) return;
+    await this.database.$transaction(async (tx) => {
+      if (checkout.kind === PaypalCheckoutKind.UNLIMITED_INTERESTS_1_DAY) {
+        await revokeUnlimitedInterestsTx(tx, {
+          checkoutId: checkout.id,
+          reason,
+        });
+      }
+    });
   }
 
   private async prepare(
@@ -232,7 +289,8 @@ export class PaypalService {
     input:
       | { kind: "POINT_PACK"; packId: string }
       | { kind: "PREMIUM"; planId: string; billingCycle: PremiumBillingCycle }
-      | { kind: "VERIFIED_BADGE" },
+      | { kind: "VERIFIED_BADGE" }
+      | { kind: "UNLIMITED_INTERESTS_1_DAY" },
     money?: {
       chargeCurrency?: MoneyCurrency | undefined;
       usdInrRate?: number | undefined;
@@ -312,6 +370,45 @@ export class PaypalService {
         planId: plan.id,
         planPriceId: price.id,
         billingCycle: input.billingCycle,
+      };
+    }
+
+    if (input.kind === "UNLIMITED_INTERESTS_1_DAY") {
+      const existingActive = await findActiveUnlimitedInterest(
+        this.database,
+        userId,
+      );
+      if (existingActive) {
+        throw new AppError(
+          "UNLIMITED_INTERESTS_ALREADY_ACTIVE",
+          "You already have an active 1-Day Unlimited Interests pass.",
+          409,
+        );
+      }
+      await this.database.paypalCheckout.updateMany({
+        where: {
+          userId,
+          kind: PaypalCheckoutKind.UNLIMITED_INTERESTS_1_DAY,
+          status: PaypalCheckoutStatus.CREATED,
+        },
+        data: {
+          status: PaypalCheckoutStatus.CANCELLED,
+          failureReason: "Replaced by a new 1-Day Unlimited Interests checkout",
+        },
+      });
+      const charged = toCharge(
+        UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+        UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+      );
+      return {
+        kind: PaypalCheckoutKind.UNLIMITED_INTERESTS_1_DAY,
+        amountMinor: charged.amountMinor,
+        currency: charged.currency,
+        description: UNLIMITED_INTERESTS_1_DAY_TITLE,
+        packId: null,
+        planId: null,
+        planPriceId: null,
+        billingCycle: null,
       };
     }
 
@@ -480,6 +577,17 @@ export class PaypalService {
           },
           tx,
         );
+      } else if (checkout.kind === PaypalCheckoutKind.UNLIMITED_INTERESTS_1_DAY) {
+        const granted = await grantUnlimitedInterests1DayTx(tx, {
+          userId: checkout.userId,
+          paymentProvider: checkout.gateway,
+          paymentReference: captureId || checkout.paypalOrderId,
+          amountMinor: checkout.amountMinor,
+          currency: checkout.currency,
+          checkoutId: checkout.id,
+        });
+        pointsCredited = 0;
+        void granted;
       } else {
         throw new AppError("PAYPAL_ERROR", "Checkout is missing product details", 500);
       }

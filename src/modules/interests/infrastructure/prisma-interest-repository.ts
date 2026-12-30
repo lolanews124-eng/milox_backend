@@ -23,6 +23,7 @@ import type {
   InterestViewRecord,
   MatchViewRecord,
 } from "../application/interest-view.js";
+import { findActiveUnlimitedInterest } from "../../payments/application/unlimited-interests.js";
 import type { RewardsRepository } from "../../rewards/application/ports/rewards-repository.js";
 import { InsufficientWalletBalanceError } from "../../rewards/application/ports/rewards-repository.js";
 import { visibleUserCardWhere } from "../../posts/infrastructure/post-query-policy.js";
@@ -101,18 +102,23 @@ export class PrismaInterestRepository implements InterestRepository {
         });
         if (pending) throw new InterestConflictError("already_pending");
 
-        const sentToday = await transaction.interest.count({
-          where: {
-            senderId: data.senderId,
-            createdAt: { gte: startOfUtcDay() },
-          },
-        });
+        const now = new Date();
+        const [sentToday, activeUnlimited] = await Promise.all([
+          transaction.interest.count({
+            where: {
+              senderId: data.senderId,
+              createdAt: { gte: startOfUtcDay() },
+            },
+          }),
+          findActiveUnlimitedInterest(transaction, data.senderId, now),
+        ]);
 
-        const interestSendCost = data.interestPricing.waiveCost
-          ? 0
-          : sentToday < data.interestPricing.freeDailyGrants
+        const interestSendCost =
+          data.interestPricing.waiveCost || Boolean(activeUnlimited)
             ? 0
-            : data.interestPricing.baseCost;
+            : sentToday < data.interestPricing.freeDailyGrants
+              ? 0
+              : data.interestPricing.baseCost;
 
         const wallet = await transaction.wallet.findUnique({
           where: { userId: data.senderId },

@@ -16,6 +16,15 @@ import {
   convertAmountMinor,
   presentMoneyForCountry,
 } from "./payment-money.js";
+import {
+  getUnlimitedInterestStatus,
+  UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+  UNLIMITED_INTERESTS_1_DAY_DESCRIPTION,
+  UNLIMITED_INTERESTS_1_DAY_DURATION_HOURS,
+  UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+  UNLIMITED_INTERESTS_1_DAY_PRODUCT_ID,
+  UNLIMITED_INTERESTS_1_DAY_TITLE,
+} from "./unlimited-interests.js";
 import type { PaypalService } from "./paypal-service.js";
 import type { RazorpayService } from "./razorpay-service.js";
 import type { GooglePlayService } from "./google-play-service.js";
@@ -30,7 +39,8 @@ type CheckoutInput =
       billingCycle: PremiumBillingCycle;
       paypalFunding?: PaypalFunding;
     }
-  | { kind: "VERIFIED_BADGE"; paypalFunding?: PaypalFunding };
+  | { kind: "VERIFIED_BADGE"; paypalFunding?: PaypalFunding }
+  | { kind: "UNLIMITED_INTERESTS_1_DAY"; paypalFunding?: PaypalFunding };
 
 /**
  * India → Razorpay (INR). International → PayPal (USD).
@@ -113,10 +123,39 @@ export class CheckoutService {
         };
       });
 
-    const [razorpayConfigured, paypalConfigured] = await Promise.all([
-      this.razorpay.isConfigured(),
-      this.paypal.isConfigured(),
-    ]);
+    const [razorpayConfigured, paypalConfigured, unlimitedStatus] =
+      await Promise.all([
+        this.razorpay.isConfigured(),
+        this.paypal.isConfigured(),
+        getUnlimitedInterestStatus(this.database, userId),
+      ]);
+    const unlimitedMoney = presentMoneyForCountry({
+      amountMinor: UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+      currency: UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+      country: user?.country,
+      usdInrRate,
+    });
+    const unlimitedInterestsPass = {
+      kind: "UNLIMITED_INTERESTS_1_DAY" as const,
+      productId: UNLIMITED_INTERESTS_1_DAY_PRODUCT_ID,
+      googlePlayProductId: UNLIMITED_INTERESTS_1_DAY_PRODUCT_ID,
+      title: UNLIMITED_INTERESTS_1_DAY_TITLE,
+      description: UNLIMITED_INTERESTS_1_DAY_DESCRIPTION,
+      currency: unlimitedMoney.currency,
+      amountMinor: unlimitedMoney.amountMinor,
+      baseCurrency: UNLIMITED_INTERESTS_1_DAY_CURRENCY,
+      baseAmountMinor: UNLIMITED_INTERESTS_1_DAY_PRICE_INR_MINOR,
+      durationHours: UNLIMITED_INTERESTS_1_DAY_DURATION_HOURS,
+      walletPointsIncluded: 0 as const,
+      active: unlimitedStatus.isActive,
+      status: unlimitedStatus.status,
+      purchasedAt: unlimitedStatus.purchasedAt,
+      expiresAt: unlimitedStatus.expiresAt,
+      lastExpiredAt: unlimitedStatus.lastExpiredAt,
+      revokedAt: unlimitedStatus.revokedAt,
+      remainingSeconds: unlimitedStatus.remainingSeconds,
+      paymentProvider: unlimitedStatus.paymentProvider,
+    };
     const googlePlayEnabled = this._config.GOOGLE_PLAY_BILLING_ENABLED;
     const googlePlayConfigured = this.googlePlay?.isConfigured() ?? false;
 
@@ -143,6 +182,7 @@ export class CheckoutService {
         checkoutAvailable: googlePlayEnabled && googlePlayConfigured,
         unavailableReason,
         packs: googlePlayEnabled && googlePlayConfigured ? packs : [],
+        unlimitedInterestsPass,
         razorpayConfigured,
         paypalConfigured,
         googlePlayConfigured,
@@ -175,6 +215,7 @@ export class CheckoutService {
       checkoutAvailable: gatewayReady,
       unavailableReason,
       packs: gatewayReady ? packs : [],
+      unlimitedInterestsPass,
       razorpayConfigured,
       paypalConfigured,
       googlePlayConfigured,

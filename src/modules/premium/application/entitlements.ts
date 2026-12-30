@@ -59,7 +59,11 @@ export function resolveInterestSendCost(
   baseCost: number,
   sentToday: number,
   freeDailyGrants: number,
+  unlimitedInterestsActive = false,
 ): number {
+  if (unlimitedInterestsActive) {
+    return 0;
+  }
   if (sentToday < freeDailyGrants) {
     return 0;
   }

@@ -81,6 +81,9 @@ function checkoutProductId(row: {
   if (row.kind === "PREMIUM") {
     return `${row.planId ?? "PREMIUM"}${row.billingCycle ? `:${row.billingCycle}` : ""}`;
   }
+  if (row.kind === "UNLIMITED_INTERESTS_1_DAY") {
+    return "milox_unlimited_interests_1_day";
+  }
   return "VERIFIED_BADGE";
 }
 
