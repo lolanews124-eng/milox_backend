@@ -978,6 +978,7 @@ model StrikeRedemption {
 
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
   @@map("strike_redemptions")
 }
 

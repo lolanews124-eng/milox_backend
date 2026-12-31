@@ -460,4 +460,82 @@ describe("Spark redemption PostgreSQL integration & concurrency", () => {
     expect(finalSummary.redeemableCount).toBe(0);
     expect(finalSummary.lifetimeRedeemedPoints).toBe(95);
   });
+
+  it("detects shared-IP senders across active and recent revoked sessions without timing out over heavy refresh history", async () => {
+    const targetRecipient = randomUUID();
+    const ipSenderA = randomUUID();
+    const ipSenderB = randomUUID();
+    for (const u of [
+      { id: targetRecipient, username: "ip_target_recip" },
+      { id: ipSenderA, username: "ip_sender_a" },
+      { id: ipSenderB, username: "ip_sender_b" },
+    ]) {
+      await database.user.create({
+        data: {
+          id: u.id,
+          username: u.username,
+          usernameNormalized: u.username,
+          email: `${u.username}@test.milox.local`,
+          emailVerifiedAt: new Date("2026-01-01T00:00:00Z"),
+          passwordHash: "hash",
+          ageRange: "AGE_25_28",
+          gender: "OTHER",
+          country: "India",
+          status: "ACTIVE",
+          role: "USER",
+          wallet: { create: { balance: 500, lifetimeEarned: 500, lifetimeSpent: 0 } },
+        },
+      });
+    }
+
+    const sharedHash = "a".repeat(64);
+    const recentRevokedAt = new Date(Date.now() - 2 * 3_600_000);
+    const oldRevokedAt = new Date(Date.now() - 45 * 86_400_000);
+    const bulkSessions = [
+      // Sender A has active session with sharedHash
+      {
+        userId: ipSenderA,
+        tokenHash: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
+        familyId: randomUUID(),
+        ipHash: sharedHash,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        revokedAt: null,
+      },
+      // Sender B has a recently revoked session with sharedHash + 150 historical noise sessions
+      {
+        userId: ipSenderB,
+        tokenHash: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
+        familyId: randomUUID(),
+        ipHash: sharedHash,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        revokedAt: recentRevokedAt,
+      },
+      ...Array.from({ length: 150 }, (_, idx) => ({
+        userId: ipSenderB,
+        tokenHash: `${idx.toString().padStart(8, "0")}${randomUUID().replace(/-/g, "")}`.slice(0, 64),
+        familyId: randomUUID(),
+        ipHash: `${idx.toString().padStart(4, "0")}${"b".repeat(60)}`,
+        expiresAt: oldRevokedAt,
+        revokedAt: oldRevokedAt,
+      })),
+    ];
+    await database.refreshSession.createMany({ data: bulkSessions });
+
+    await seedSpark({ senderId: ipSenderA, recipientId: targetRecipient, kind: "ROYAL", pointsCharged: 40 });
+    await seedSpark({ senderId: ipSenderA, recipientId: targetRecipient, kind: "ROYAL", pointsCharged: 40 });
+    await seedSpark({ senderId: ipSenderB, recipientId: targetRecipient, kind: "ROYAL", pointsCharged: 40 });
+    await strikes.redeemSparks({
+      userId: targetRecipient,
+      kinds: ["ROYAL"],
+      idempotencyKey: randomUUID(),
+    });
+
+    const monitor = await getAdminSparkAbuseMonitor(database, 7);
+    const entry = monitor.highVolumeRecipients.find(
+      (item) => item.userId === targetRecipient,
+    );
+    expect(entry).toBeDefined();
+    expect(entry?.sharedIpSenders).toBe(2);
+    expect(entry?.riskFlags).toContain("SHARED_IP_SENDERS");
+  });
 });

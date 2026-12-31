@@ -2697,7 +2697,10 @@ export class AdminService {
   }
 
   async getSparkAbuseMonitor(days: number): Promise<object> {
-    return getAdminSparkAbuseMonitor(this.requireDatabase(), days);
+    const safeDays = Math.max(1, Math.min(90, Math.trunc(days)));
+    return ttlGetOrSet(`admin:strikes:abuse-monitor:d${safeDays}`, 120_000, () =>
+      getAdminSparkAbuseMonitor(this.requireDatabase(), safeDays),
+    );
   }
 }
 

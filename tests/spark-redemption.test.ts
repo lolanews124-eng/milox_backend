@@ -8,6 +8,8 @@ import type { PrismaClient } from "@prisma/client";
 import type { AppConfig } from "../src/config/env.js";
 import { AdminController } from "../src/modules/admin/presentation/admin-controller.js";
 import { createAdminRouter } from "../src/modules/admin/presentation/admin-router.js";
+import { getAdminSparkAbuseMonitor } from "../src/modules/admin/application/spark-redemption-admin.js";
+import { ttlCacheClear } from "../src/infrastructure/cache/ttl-cache.js";
 import { AdminService } from "../src/modules/admin/application/services/admin-service.js";
 import type { AdminRepository } from "../src/modules/admin/application/ports/admin-repository.js";
 import { createStrikeModule } from "../src/modules/strikes/index.js";
@@ -226,6 +228,7 @@ describe("Spark redemption HTTP contract & validation", () => {
   });
 
   it("restricts admin redemption reporting and abuse monitor to authorized admins", async () => {
+    ttlCacheClear();
     function buildAdminHarness(role: "USER" | "MODERATOR" | "ADMIN") {
       const db = {
         user: {
@@ -292,6 +295,33 @@ describe("Spark redemption HTTP contract & validation", () => {
       windowDays: 7,
       highVolumeRecipients: [],
       frequentRedeemers: [],
+    });
+  });
+
+  it("caches abuse-monitor responses via ttlGetOrSet and maps SQL statement timeouts to 503", async () => {
+    ttlCacheClear();
+    const qSpy = vi.fn().mockResolvedValue([]);
+    const cacheDb = {
+      $queryRaw: qSpy,
+    } as unknown as PrismaClient;
+    const service = new AdminService({} as AdminRepository, "/tmp/uploads", undefined, cacheDb);
+
+    await Promise.all([
+      service.getSparkAbuseMonitor(7),
+      service.getSparkAbuseMonitor(7),
+    ]);
+    expect(qSpy).toHaveBeenCalledTimes(1);
+
+    const timeoutDb = {
+      $queryRaw: vi.fn().mockRejectedValue(
+        Object.assign(new Error("canceling statement due to statement timeout"), {
+          code: "57014",
+        }),
+      ),
+    } as unknown as PrismaClient;
+    await expect(getAdminSparkAbuseMonitor(timeoutDb, 7)).rejects.toMatchObject({
+      code: "ABUSE_MONITOR_TIMEOUT",
+      statusCode: 503,
     });
   });
 });

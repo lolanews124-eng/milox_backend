@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient, type SocialStrikeKind } from "@prisma/client";
 
+import { AppError } from "../../../shared/errors/app-error.js";
 import { normalizeKindBreakdown } from "../../strikes/application/spark-redemption.js";
 
 export interface AdminSparkRedemptionsQuery {
@@ -174,6 +175,43 @@ export async function listAdminSparkRedemptions(
   };
 }
 
+const ABUSE_MONITOR_STATEMENT_TIMEOUT_MS = 8_000;
+
+async function runMonitorReadOnly<T>(
+  database: PrismaClient,
+  fn: (client: Pick<PrismaClient, "$queryRaw">) => Promise<T>,
+): Promise<T> {
+  if (typeof database.$transaction !== "function") {
+    return fn(database);
+  }
+  return database.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe("SET TRANSACTION READ ONLY");
+      await tx.$executeRawUnsafe(
+        `SET LOCAL statement_timeout = '${ABUSE_MONITOR_STATEMENT_TIMEOUT_MS}'`,
+      );
+      return fn(tx);
+    },
+    {
+      maxWait: 5_000,
+      timeout: ABUSE_MONITOR_STATEMENT_TIMEOUT_MS + 2_000,
+    },
+  );
+}
+
+function isQueryTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message.toLowerCase();
+  const code = (error as { code?: unknown }).code;
+  return (
+    code === "57014" ||
+    code === "P2024" ||
+    msg.includes("statement timeout") ||
+    msg.includes("canceling statement") ||
+    msg.includes("timed out")
+  );
+}
+
 export async function getAdminSparkAbuseMonitor(
   database: PrismaClient,
   windowDays = 7,
@@ -183,8 +221,8 @@ export async function getAdminSparkAbuseMonitor(
   const windowStart = new Date(now.getTime() - safeDays * 86_400_000);
   const last24h = new Date(now.getTime() - 86_400_000);
 
-  const recipientRows = await database.$queryRaw<
-    Array<{
+  let queryResult: {
+    recipientRows: Array<{
       userId: string;
       username: string;
       displayName: string | null;
@@ -195,28 +233,251 @@ export async function getAdminSparkAbuseMonitor(
       redeemedPointsWindow: number;
       totalRedeemedPoints: number;
       lastRedeemedAt: Date;
-    }>
-  >`
-    SELECT
-      r."userId"::text AS "userId",
-      u."username" AS "username",
-      u."displayName" AS "displayName",
-      u."status"::text AS "userStatus",
-      u."createdAt" AS "userCreatedAt",
-      COUNT(*) FILTER (WHERE r."createdAt" >= ${last24h})::int AS "redemptions24h",
-      COUNT(*) FILTER (WHERE r."createdAt" >= ${windowStart})::int AS "redemptionsWindow",
-      COALESCE(SUM(r."creditedPoints") FILTER (WHERE r."createdAt" >= ${windowStart}), 0)::int AS "redeemedPointsWindow",
-      COALESCE(SUM(r."creditedPoints"), 0)::int AS "totalRedeemedPoints",
-      MAX(r."createdAt") AS "lastRedeemedAt"
-    FROM "strike_redemptions" r
-    JOIN "users" u ON u."id" = r."userId"
-    GROUP BY r."userId", u."username", u."displayName", u."status", u."createdAt"
-    ORDER BY
-      COALESCE(SUM(r."creditedPoints") FILTER (WHERE r."createdAt" >= ${windowStart}), 0) DESC,
-      COUNT(*) FILTER (WHERE r."createdAt" >= ${last24h}) DESC,
-      COALESCE(SUM(r."creditedPoints"), 0) DESC
-    LIMIT 25
-  `;
+    }>;
+    concentrationRows: Array<{
+      recipientId: string;
+      sparksReceivedWindow: number;
+      pointsReceivedWindow: number;
+      distinctSendersWindow: number;
+      newSenderCount: number;
+      newSenderPoints: number;
+      excludedBadSenders: number;
+    }>;
+    topSenderRows: Array<{
+      recipientId: string;
+      senderId: string;
+      senderUsername: string;
+      senderStatus: string;
+      senderCreatedAt: Date;
+      sparkCount: number;
+      points: number;
+      isNewAccount: boolean;
+    }>;
+    sharedIpRows: Array<{
+      recipientId: string;
+      sharedIpSenders: number;
+    }>;
+  };
+
+  try {
+    queryResult = await runMonitorReadOnly(database, async (tx) => {
+      const recipientRows = await tx.$queryRaw<
+        Array<{
+          userId: string;
+          username: string;
+          displayName: string | null;
+          userStatus: string;
+          userCreatedAt: Date;
+          redemptions24h: number;
+          redemptionsWindow: number;
+          redeemedPointsWindow: number;
+          totalRedeemedPoints: number;
+          lastRedeemedAt: Date;
+        }>
+      >`
+        WITH aggregated AS (
+          SELECT
+            r."userId",
+            COUNT(*) FILTER (WHERE r."createdAt" >= ${last24h})::int AS "redemptions24h",
+            COUNT(*) FILTER (WHERE r."createdAt" >= ${windowStart})::int AS "redemptionsWindow",
+            COALESCE(SUM(r."creditedPoints") FILTER (WHERE r."createdAt" >= ${windowStart}), 0)::int AS "redeemedPointsWindow",
+            COALESCE(SUM(r."creditedPoints"), 0)::int AS "totalRedeemedPoints",
+            MAX(r."createdAt") AS "lastRedeemedAt"
+          FROM "strike_redemptions" r
+          GROUP BY r."userId"
+          ORDER BY
+            COALESCE(SUM(r."creditedPoints") FILTER (WHERE r."createdAt" >= ${windowStart}), 0) DESC,
+            COUNT(*) FILTER (WHERE r."createdAt" >= ${last24h}) DESC,
+            COALESCE(SUM(r."creditedPoints"), 0) DESC
+          LIMIT 25
+        )
+        SELECT
+          a."userId"::text AS "userId",
+          u."username" AS "username",
+          u."displayName" AS "displayName",
+          u."status"::text AS "userStatus",
+          u."createdAt" AS "userCreatedAt",
+          a."redemptions24h",
+          a."redemptionsWindow",
+          a."redeemedPointsWindow",
+          a."totalRedeemedPoints",
+          a."lastRedeemedAt"
+        FROM aggregated a
+        JOIN "users" u ON u."id" = a."userId"
+        ORDER BY
+          a."redeemedPointsWindow" DESC,
+          a."redemptions24h" DESC,
+          a."totalRedeemedPoints" DESC
+      `;
+
+      if (recipientRows.length === 0) {
+        return {
+          recipientRows,
+          concentrationRows: [],
+          topSenderRows: [],
+          sharedIpRows: [],
+        };
+      }
+
+      const recipientIds = recipientRows.map((row) => row.userId);
+
+      // Run sequentially inside the single read-only transaction to hold only 1 pool connection.
+      const concentrationRows = await tx.$queryRaw<
+        Array<{
+          recipientId: string;
+          sparksReceivedWindow: number;
+          pointsReceivedWindow: number;
+          distinctSendersWindow: number;
+          newSenderCount: number;
+          newSenderPoints: number;
+          excludedBadSenders: number;
+        }>
+      >`
+        SELECT
+          s."recipientId"::text AS "recipientId",
+          COUNT(*)::int AS "sparksReceivedWindow",
+          COALESCE(SUM(s."pointsCharged"), 0)::int AS "pointsReceivedWindow",
+          COUNT(DISTINCT s."senderId")::int AS "distinctSendersWindow",
+          COUNT(DISTINCT s."senderId") FILTER (
+            WHERE sender."createdAt" >= s."createdAt" - INTERVAL '7 days'
+          )::int AS "newSenderCount",
+          COALESCE(SUM(s."pointsCharged") FILTER (
+            WHERE sender."createdAt" >= s."createdAt" - INTERVAL '7 days'
+          ), 0)::int AS "newSenderPoints",
+          COUNT(DISTINCT s."senderId") FILTER (
+            WHERE sender."status"::text IN ('SUSPENDED', 'BANNED')
+          )::int AS "excludedBadSenders"
+        FROM "social_strikes" s
+        JOIN "users" sender ON sender."id" = s."senderId"
+        WHERE s."recipientId" = ANY(${recipientIds}::uuid[])
+          AND s."createdAt" >= ${windowStart}
+        GROUP BY s."recipientId"
+      `;
+
+      const topSenderRows = await tx.$queryRaw<
+        Array<{
+          recipientId: string;
+          senderId: string;
+          senderUsername: string;
+          senderStatus: string;
+          senderCreatedAt: Date;
+          sparkCount: number;
+          points: number;
+          isNewAccount: boolean;
+        }>
+      >`
+        SELECT
+          "recipientId",
+          "senderId",
+          "senderUsername",
+          "senderStatus",
+          "senderCreatedAt",
+          "sparkCount",
+          "points",
+          "isNewAccount"
+        FROM (
+          SELECT
+            s."recipientId"::text AS "recipientId",
+            s."senderId"::text AS "senderId",
+            sender."username" AS "senderUsername",
+            sender."status"::text AS "senderStatus",
+            sender."createdAt" AS "senderCreatedAt",
+            COUNT(*)::int AS "sparkCount",
+            COALESCE(SUM(s."pointsCharged"), 0)::int AS "points",
+            BOOL_OR(sender."createdAt" >= s."createdAt" - INTERVAL '7 days') AS "isNewAccount",
+            ROW_NUMBER() OVER (
+              PARTITION BY s."recipientId"
+              ORDER BY COALESCE(SUM(s."pointsCharged"), 0) DESC, COUNT(*) DESC
+            ) AS "rn"
+          FROM "social_strikes" s
+          JOIN "users" sender ON sender."id" = s."senderId"
+          WHERE s."recipientId" = ANY(${recipientIds}::uuid[])
+            AND s."createdAt" >= ${windowStart}
+          GROUP BY s."recipientId", s."senderId", sender."username", sender."status", sender."createdAt"
+        ) ranked
+        WHERE "rn" <= 5
+        ORDER BY "recipientId", "points" DESC
+      `;
+
+      // Bounded lateral scan uses refresh_sessions_userId_revokedAt_idx cleanly instead of full-table joins.
+      const sharedIpRows = await tx.$queryRaw<
+        Array<{
+          recipientId: string;
+          sharedIpSenders: number;
+        }>
+      >`
+        WITH pairs AS MATERIALIZED (
+          SELECT DISTINCT s."recipientId", s."senderId"
+          FROM "social_strikes" s
+          WHERE s."recipientId" = ANY(${recipientIds}::uuid[])
+            AND s."createdAt" >= ${windowStart}
+        ),
+        senders AS MATERIALIZED (
+          SELECT DISTINCT "senderId" FROM pairs
+        ),
+        sender_ips AS MATERIALIZED (
+          SELECT DISTINCT rs."userId", rs."ipHash"
+          FROM senders sn
+          CROSS JOIN LATERAL (
+            (
+              SELECT rs1."userId", rs1."ipHash"
+              FROM "refresh_sessions" rs1
+              WHERE rs1."userId" = sn."senderId"
+                AND rs1."revokedAt" IS NULL
+                AND rs1."ipHash" IS NOT NULL
+              LIMIT 50
+            )
+            UNION ALL
+            (
+              SELECT rs2."userId", rs2."ipHash"
+              FROM "refresh_sessions" rs2
+              WHERE rs2."userId" = sn."senderId"
+                AND rs2."revokedAt" >= ${windowStart}
+                AND rs2."ipHash" IS NOT NULL
+              ORDER BY rs2."revokedAt" DESC
+              LIMIT 50
+            )
+          ) rs
+        ),
+        pair_ips AS (
+          SELECT p."recipientId", p."senderId", si."ipHash"
+          FROM pairs p
+          JOIN sender_ips si ON si."userId" = p."senderId"
+        ),
+        shared_ips AS (
+          SELECT "recipientId", "ipHash"
+          FROM pair_ips
+          GROUP BY "recipientId", "ipHash"
+          HAVING COUNT(*) >= 2
+        )
+        SELECT
+          pi."recipientId"::text AS "recipientId",
+          COUNT(DISTINCT pi."senderId")::int AS "sharedIpSenders"
+        FROM pair_ips pi
+        JOIN shared_ips sh ON sh."recipientId" = pi."recipientId" AND sh."ipHash" = pi."ipHash"
+        GROUP BY pi."recipientId"
+      `;
+
+      return {
+        recipientRows,
+        concentrationRows,
+        topSenderRows,
+        sharedIpRows,
+      };
+    });
+  } catch (error) {
+    if (isQueryTimeoutError(error)) {
+      throw new AppError(
+        "ABUSE_MONITOR_TIMEOUT",
+        "Spark abuse monitor timed out while computing signals. Retry in a few seconds.",
+        503,
+      );
+    }
+    throw error;
+  }
+
+  const { recipientRows, concentrationRows, topSenderRows, sharedIpRows } =
+    queryResult;
 
   if (recipientRows.length === 0) {
     return {
@@ -230,111 +491,6 @@ export async function getAdminSparkAbuseMonitor(
       ],
     };
   }
-
-  const recipientIds = recipientRows.map((row) => row.userId);
-
-  const [concentrationRows, topSenderRows, sharedIpRows] = await Promise.all([
-    database.$queryRaw<
-      Array<{
-        recipientId: string;
-        sparksReceivedWindow: number;
-        pointsReceivedWindow: number;
-        distinctSendersWindow: number;
-        newSenderCount: number;
-        newSenderPoints: number;
-        excludedBadSenders: number;
-      }>
-    >`
-      SELECT
-        s."recipientId"::text AS "recipientId",
-        COUNT(*)::int AS "sparksReceivedWindow",
-        COALESCE(SUM(s."pointsCharged"), 0)::int AS "pointsReceivedWindow",
-        COUNT(DISTINCT s."senderId")::int AS "distinctSendersWindow",
-        COUNT(DISTINCT s."senderId") FILTER (
-          WHERE sender."createdAt" >= s."createdAt" - INTERVAL '7 days'
-        )::int AS "newSenderCount",
-        COALESCE(SUM(s."pointsCharged") FILTER (
-          WHERE sender."createdAt" >= s."createdAt" - INTERVAL '7 days'
-        ), 0)::int AS "newSenderPoints",
-        COUNT(DISTINCT s."senderId") FILTER (
-          WHERE sender."status"::text IN ('SUSPENDED', 'BANNED')
-        )::int AS "excludedBadSenders"
-      FROM "social_strikes" s
-      JOIN "users" sender ON sender."id" = s."senderId"
-      WHERE s."recipientId"::text = ANY(${recipientIds}::text[])
-        AND s."createdAt" >= ${windowStart}
-      GROUP BY s."recipientId"
-    `,
-    database.$queryRaw<
-      Array<{
-        recipientId: string;
-        senderId: string;
-        senderUsername: string;
-        senderStatus: string;
-        senderCreatedAt: Date;
-        sparkCount: number;
-        points: number;
-        isNewAccount: boolean;
-      }>
-    >`
-      SELECT
-        "recipientId",
-        "senderId",
-        "senderUsername",
-        "senderStatus",
-        "senderCreatedAt",
-        "sparkCount",
-        "points",
-        "isNewAccount"
-      FROM (
-        SELECT
-          s."recipientId"::text AS "recipientId",
-          s."senderId"::text AS "senderId",
-          sender."username" AS "senderUsername",
-          sender."status"::text AS "senderStatus",
-          sender."createdAt" AS "senderCreatedAt",
-          COUNT(*)::int AS "sparkCount",
-          COALESCE(SUM(s."pointsCharged"), 0)::int AS "points",
-          BOOL_OR(sender."createdAt" >= s."createdAt" - INTERVAL '7 days') AS "isNewAccount",
-          ROW_NUMBER() OVER (
-            PARTITION BY s."recipientId"
-            ORDER BY COALESCE(SUM(s."pointsCharged"), 0) DESC, COUNT(*) DESC
-          ) AS "rn"
-        FROM "social_strikes" s
-        JOIN "users" sender ON sender."id" = s."senderId"
-        WHERE s."recipientId"::text = ANY(${recipientIds}::text[])
-          AND s."createdAt" >= ${windowStart}
-        GROUP BY s."recipientId", s."senderId", sender."username", sender."status", sender."createdAt"
-      ) ranked
-      WHERE "rn" <= 5
-      ORDER BY "recipientId", "points" DESC
-    `,
-    database.$queryRaw<
-      Array<{
-        recipientId: string;
-        sharedIpSenders: number;
-      }>
-    >`
-      SELECT
-        s."recipientId"::text AS "recipientId",
-        COUNT(DISTINCT s."senderId")::int AS "sharedIpSenders"
-      FROM "social_strikes" s
-      JOIN "refresh_sessions" rs ON rs."userId" = s."senderId"
-      WHERE s."recipientId"::text = ANY(${recipientIds}::text[])
-        AND s."createdAt" >= ${windowStart}
-        AND rs."ipHash" IS NOT NULL
-        AND EXISTS (
-          SELECT 1
-          FROM "social_strikes" s2
-          JOIN "refresh_sessions" rs2 ON rs2."userId" = s2."senderId"
-          WHERE s2."recipientId" = s."recipientId"
-            AND s2."createdAt" >= ${windowStart}
-            AND s2."senderId" <> s."senderId"
-            AND rs2."ipHash" = rs."ipHash"
-        )
-      GROUP BY s."recipientId"
-    `,
-  ]);
 
   const concentrationByUser = new Map(
     concentrationRows.map((row) => [row.recipientId, row]),
